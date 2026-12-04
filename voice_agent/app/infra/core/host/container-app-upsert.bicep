@@ -65,6 +65,15 @@ param env array = []
 @description('Specifies if the resource ingress is exposed externally')
 param external bool = true
 
+@description('Allowed CORS origins')
+param allowedOrigins array = []
+
+@description('Enable sticky session affinity on ingress')
+param stickySessionAffinity bool = false
+
+@description('Container health/readiness probes')
+param probes array = []
+
 @description('The service binds associated with the container')
 param serviceBinds array = []
 
@@ -87,6 +96,9 @@ module app 'container-app.bicep' = {
     identityType: identityType
     identityName: identityName
     ingressEnabled: ingressEnabled
+    allowedOrigins: allowedOrigins
+    stickySessionAffinity: stickySessionAffinity
+    probes: probes
     containerName: containerName
     containerAppsEnvironmentName: containerAppsEnvironmentName
     containerRegistryName: containerRegistryName

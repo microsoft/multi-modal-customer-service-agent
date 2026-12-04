@@ -6,6 +6,12 @@ param tags object = {}
 @description('Allowed origins')
 param allowedOrigins array = []
 
+@description('Enable sticky session affinity on ingress')
+param stickySessionAffinity bool = false
+
+@description('Optional container health/readiness probes')
+param probes array = []
+
 @description('Name of the environment for container apps')
 param containerAppsEnvironmentName string
 
@@ -117,9 +123,12 @@ resource app 'Microsoft.App/containerApps@2023-05-02-preview' = {
         external: external
         targetPort: targetPort
         transport: 'auto'
-        corsPolicy: {
-          allowedOrigins: union([ 'https://portal.azure.com', 'https://ms.portal.azure.com' ], allowedOrigins)
+        stickySessions: {
+          affinity: stickySessionAffinity ? 'sticky' : 'none'
         }
+        corsPolicy: !empty(allowedOrigins) ? {
+          allowedOrigins: allowedOrigins
+        } : null
         // Add additional exposed ports if specified
         additionalPortMappings: !empty(additionalPorts) ? additionalPorts : null
       } : null
@@ -148,6 +157,7 @@ resource app 'Microsoft.App/containerApps@2023-05-02-preview' = {
           image: !empty(imageName) ? imageName : 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
           name: containerName
           env: env
+          probes: !empty(probes) ? probes : null
           resources: {
             cpu: json(containerCpuCoreCount)
             memory: containerMemory

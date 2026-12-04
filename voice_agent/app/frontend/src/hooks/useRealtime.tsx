@@ -13,11 +13,7 @@ import {
 } from "@/types";
 
 type Parameters = {
-    useDirectAoaiApi?: boolean; // If true, the middle tier will be skipped and the AOAI ws API will be called directly
-    aoaiEndpointOverride?: string;
-    aoaiApiKeyOverride?: string;
-    aoaiModelOverride?: string;
-
+    wsTicket?: string | null;
     enableInputAudioTranscription?: boolean;
     onWebSocketOpen?: () => void;
     onWebSocketClose?: () => void;
@@ -34,10 +30,7 @@ type Parameters = {
 };
 
 export default function useRealTime({
-    useDirectAoaiApi,
-    aoaiEndpointOverride,
-    aoaiApiKeyOverride,
-    aoaiModelOverride,
+    wsTicket,
     enableInputAudioTranscription,
     onWebSocketOpen,
     onWebSocketClose,
@@ -51,33 +44,16 @@ export default function useRealTime({
     onReceivedInputAudioTranscriptionCompleted,
     onReceivedError
 }: Parameters) {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsEndpoint = wsTicket ? `${protocol}//${window.location.host}/realtime` : null;
 
-    function getOrCreateSessionKey() {
-        let sessionKey = localStorage.getItem("session_state_key");
-        if (!sessionKey) {
-        sessionKey = crypto.randomUUID();
-        localStorage.setItem("session_state_key", sessionKey);
-        }
-        return sessionKey;
-    }
-    
-    const sessionKey = getOrCreateSessionKey();
-    // Read the backend URL (which should include protocol, host, and port) from an environment variable.  
-    // For a websocket connection, ensure you use ws:// (or wss://) as needed.  
-    const backendWsUrl = window.__env?.VITE_BACKEND_WS_URL || import.meta.env.VITE_BACKEND_WS_URL || "";  
-    console.log("Backend WebSocket URL:", backendWsUrl);  
-
-    const wsEndpoint = useDirectAoaiApi  
-        ? `${aoaiEndpointOverride}/openai/realtime?api-key=${aoaiApiKeyOverride}&deployment=${aoaiModelOverride}&api-version=2024-10-01-preview`  
-        : `${backendWsUrl}/realtime?session_state_key=${sessionKey}`;  
-
-    
     const { sendJsonMessage } = useWebSocket(wsEndpoint, {
+        protocols: wsTicket ? [`voice-ticket.${wsTicket}`] : undefined,
         onOpen: () => onWebSocketOpen?.(),
         onClose: () => onWebSocketClose?.(),
         onError: event => onWebSocketError?.(event),
         onMessage: event => onMessageReceived(event),
-        shouldReconnect: () => true
+        shouldReconnect: () => false
     });
 
     const startSession = () => {
@@ -88,8 +64,7 @@ export default function useRealTime({
                     type: "server_vad",
                     threshold: 0.5,
                     prefix_padding_ms: 300,
-                    silence_duration_ms: 200,
-        
+                    silence_duration_ms: 200
                 }
             }
         };

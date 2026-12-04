@@ -7,8 +7,20 @@ param tags object = {}
 @description('Name of the app')
 param serviceName string = 'frontend'
 
-@description('The URL for the backend WebSocket connection')
-param viteBackendWsUrl string
+@description('Internal backend service URL proxied by the same-origin BFF')
+param backendInternalUrl string
+
+@description('Entra ID client ID exposed via /config.json for SPA sign-in')
+param entraClientId string = ''
+
+@description('Entra ID tenant ID exposed via /config.json')
+param entraTenantId string = ''
+
+@description('Entra ID API scope requested by the SPA')
+param entraScope string = ''
+
+@description('Enable Azure Container Apps EasyAuth with Entra ID on the frontend ingress')
+param enableEasyAuth bool = false
 
 @description('The name of the Application Insights')
 param applicationInsightsName string
@@ -48,26 +60,81 @@ module frontend '../core/host/container-app-upsert.bicep' = {
     identityName: identityName
     imageName: imageName
     exists: exists
+    external: true
     containerAppsEnvironmentName: containerAppsEnvironmentName
     containerRegistryName: containerRegistryName
-    secrets: {
-      'azure-managed-identity-client-id':  userAssignedManagedIdentity.clientId
-    }
+    probes: [
+      {
+        type: 'Liveness'
+        httpGet: {
+          path: '/health'
+          port: containerPort
+        }
+        initialDelaySeconds: 5
+        periodSeconds: 30
+      }
+    ]
     env: [
       {
         name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID'
-        value: 'azure-managed-identity-client-id'
+        value: userAssignedManagedIdentity.clientId
       }
       {
         name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
         value: !empty(applicationInsightsName) ? applicationInsights.properties.ConnectionString : ''
       }
-      { 
-        name: 'VITE_BACKEND_WS_URL'
-        value: replace(viteBackendWsUrl, 'https', 'wss')
+      {
+        name: 'BACKEND_INTERNAL_URL'
+        value: backendInternalUrl
+      }
+      {
+        name: 'AUTH_MODE'
+        value: 'entra'
+      }
+      {
+        name: 'ENTRA_CLIENT_ID'
+        value: entraClientId
+      }
+      {
+        name: 'ENTRA_TENANT_ID'
+        value: entraTenantId
+      }
+      {
+        name: 'ENTRA_SCOPE'
+        value: entraScope
       }
     ]
     targetPort: containerPort
+  }
+}
+
+resource frontendContainerApp 'Microsoft.App/containerApps@2023-05-02-preview' existing = {
+  name: serviceName
+  dependsOn: [
+    frontend
+  ]
+}
+
+resource frontendAuthConfig 'Microsoft.App/containerApps/authConfigs@2023-05-02-preview' = if (enableEasyAuth && !empty(entraClientId) && !empty(entraTenantId)) {
+  parent: frontendContainerApp
+  name: 'current'
+  properties: {
+    platform: {
+      enabled: true
+    }
+    globalValidation: {
+      unauthenticatedClientAction: 'RedirectToLoginPage'
+      redirectToProvider: 'azureactivedirectory'
+    }
+    identityProviders: {
+      azureActiveDirectory: {
+        enabled: true
+        registration: {
+          openIdIssuer: '${environment().authentication.loginEndpoint}${entraTenantId}/v2.0'
+          clientId: entraClientId
+        }
+      }
+    }
   }
 }
 
