@@ -2,39 +2,37 @@
 
 ## Overview
 
-This repository demonstrates a production-grade approach to deliver a real-time multi-modal & multi-domain agentic solution in Azure. The multi-domain approachs relies on a multi-agent archtecture orchestrated with Semantic Kernel and facilitate scaling a solution as business needs grow. It also demonstrates the key components and patterns to handle monitoring, security, safety, scalability and overall ease of maintenance from troubleshooting to deployment, migration of models and remediation of issues.
+This repository demonstrates a production-hardened, real-time multi-modal & multi-domain customer service architecture built on **Microsoft Foundry** and **Azure Container Apps**.
 
-This solution articulates these concepts around a real-time voice/video/text Agent supporting a booking agency (flights and hotels). The customer service function assists registered customers in modifying their hotel and flight bookings, confirming reservations, and addressing inquiries about hotel and flight policies.
+Key architectural pillars:
+- **Full-Duplex Live Voice (`gpt-live-1`):** Native browser **WebRTC** audio transport paired with a server-attached **Sideband WebSocket** (`/openai/v1/live/sessions/{id}/attach`) for real-time observation, client delegation, and `<= 400`-token commentary/thinking injection—plus an authenticated `/realtime` WebSocket voice fallback.
+- **Fast Routing, Policy Gates & Multimodal Triage (`Microsoft-Decision-1.1`):** Single-pass `/providers/microsoft/v1/systemone` evaluation for dynamic domain `choice` routing (driven directly from YAML agent profiles with calibrated abstention thresholds), caller urgency `score` triage, prompt-injection & post-response `noul` safety gates, and decompression-bomb-safe multimodal image classification (`assets`).
+- **Responses API Domain Workers & Scoped Tools:** Per-session `FlightTools` and `HotelTools` powered by Azure OpenAI Responses API (`gpt-4.1`) and async SQLAlchemy 2.x, strictly bound to an immutable server-verified `AuthContext`.
+- **Production Security & Isolation:** Fail-closed **Microsoft Entra ID** authentication, authoritative `(tid, oid) -> customer_id` entitlements, same-origin BFF proxy fronting an **internal-only** backend Container App (`external: false`), single-use `Sec-WebSocket-Protocol` WebSocket tickets, JSON-only principal-bound Redis session storage, and an **out-of-band UI confirmation barrier** executing booking changes in one atomic SQL transaction.
+- **Managed Identity & Hardened IaC:** Keyless `DefaultAzureCredential` authentication (`disableLocalAuth: true` on Cognitive Services), resource-scoped RBAC (`Cognitive Services OpenAI User` + `Foundry User`), internal-only Aspire Dashboard, and PII-scrubbed OpenTelemetry observability.
 
-The solution is designed to be extensible, allowing for the addition of new agents and domains as needed. The architecture is built on Azure services, including Azure OpenAI Service, Azure Foundry, Azure Cosmos DB, Azure Container Apps and others.
-  
-NOTE: [Check out this blog post for more details](https://techcommunity.microsoft.com/blog/machinelearningblog/automating-real-time-multi-modal-customer-service-with-ai/4354892)
+The solution centers on a travel customer service assistant (flights and hotels) that helps authenticated customers check itineraries, answer grounded policy questions, upload boarding passes or room photos, and safely confirm booking modifications.
 
 ## Demo
 
-Watch this video for a demonstration of the multi-domain design in action. Intent detection is used to transition between the domain specific agents behind the scenes creating a seamless customer experience.
+Watch this video for a demonstration of multi-domain routing and real-time voice assistance:
 
 https://github.com/user-attachments/assets/0b1c711a-efdc-4e69-8048-64f9d409e287
-
 
 ## Deep Dive
 
 ### [Overview of key Azure Services, overall Application Architecture and Codebase](docs/01_architecture/README.md)
 
-Visit this section to get an overview of the overall architecture and patterns, understand the key Azure services used in the application and how the codebase is structured and get a better understanding of Semantic Kernel, Azure Open AI, AI Foundry and Cosmos DB. You will also get to discover some key frameworks like the Azure AI Foundry's Evaluation Framework and Azure Content Safety. Finally, a quick overview of the codebase will help you understand how the app is structured and how to navigate it.
+Explore the full-duplex `gpt-live-1` WebRTC + Sideband architecture, `Microsoft-Decision-1.1` single-pass routing and policy gates, Entra ID authentication/authorization model, atomic mutation barrier, and versioned policy search.
 
 ### [Setup your Environment](docs/02_setup/README.md)
 
-Proceed to this section if you'd like to setup your local development environment. You will install the required tools and libraries, clone the prebuilt app repository, and set up your development environment.
+Configure Microsoft Foundry (`gpt-live-1`, `gpt-4.1`, `Microsoft-Decision-1.1`, `text-embedding-3-small`), run locally with seeded demo personas (`AUTH_MODE=dev_local`), run the automated test suite (`pytest`), or deploy to Azure with `azd up`.
 
 ### [Explore application observability](docs/03_observability/README.md)
 
-Visit this section to observe application behavior and performance through various tools. See logs, traces, and metrics to understand what your application was doing during the realtime conversation.
+Inspect PII-scrubbed OpenTelemetry logs, traces (`decision.evaluate`, `gpt_live.delegation`, `domain_worker.run`, `tool.execute`), and metrics (`gpt_live.session.usage_seconds`) in Aspire Dashboard and Application Insights.
 
 ### [Explore this Solution Accelerator with Guided Exercises](docs/04_explore/README.md)
 
-The purpose of this section is to help you learn how to best leverage this solution by walking you through some key scenarios related to different personas involved in the lifecycle of a complex Agentic AI solution. For instance, learn how to add new features to the app, scale it, secure it, monitor and troubleshoot it.
-
-You will experience the benefits of a production-grade AI application when it comes to speed of innovation, maintainability and scalability.
-
-This is a great way to get familiar with the solution and understand how to best leverage it for your own use cases.
+Hands-on exercises covering adding a new YAML-configured domain agent (`car_rental_agent`) with automatic `Microsoft-Decision-1.1` routing and scoped tools, plus evaluating agent quality with `azure-ai-evaluation` (`Microsoft-Decision-1` evaluation judge).

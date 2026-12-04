@@ -1,83 +1,68 @@
-# Observe application behavior
-
-## Semantic Kernel and Observability
-
-It's worth taking a minute to read these two pages about observability with semantic kernel:
-[Observability in Semantic Kernel](https://learn.microsoft.com/en-us/semantic-kernel/concepts/enterprise-readiness/observability)
+# Observe Application Behavior
 
 ## Observability Architecture
 
-This application uses the [Open Telemetry](https://opentelemetry.io/) standard for shipping application tracing data to three telemetry destinations:
-- [.NET Aspire Dashboard](https://learn.microsoft.com/en-us/dotnet/aspire/fundamentals/dashboard/overview?tabs=bash), an OTEL-based dashboard for viewing application behavior.
-- [Application Insights](https://learn.microsoft.com/en-us/azure/azure-monitor/app/app-insights-overview), Azure's application observability service.
-- Console log
+The backend consolidates OpenTelemetry logging, tracing, and metrics in [`voice_agent/app/backend/telemetry.py`](../../voice_agent/app/backend/telemetry.py) and exports to one or more configured destinations via `TELEMETRY_SCENARIO`:
 
-## How does the app send telemetry data to observability destinations?
+- **[.NET Aspire Dashboard](https://learn.microsoft.com/dotnet/aspire/fundamentals/dashboard/overview)** (`aspire_dashboard` via OTLP gRPC)
+- **[Application Insights](https://learn.microsoft.com/azure/azure-monitor/app/app-insights-overview)** (`application_insights` via Azure Monitor Exporter)
+- **Console output** (`console`) or disabled (`none`)
 
-The application uses the python `opentelemetry` sdk to send data to various destinations. The sdk uses base classes `LogProvider`, `SpanProvider` and `MetricProvider` to send data to various endpoints. In [utility.py]('..\..\voice_agent\app\backend\utility.py) the application uses specific implementations of those classes to send telemetry data to the destinations.
+### Built-in PII & Secret Redaction
+- `SecretRedactingFilter` strips `Authorization: Bearer ...` tokens and `voice-ticket.<ticket>` WebSocket subprotocol headers from all application logs.
+- `PiiRedactingSpanProcessor` scrubs sensitive attribute keys (`authorization`, `token`, `ticket`, `api-key`, `email`, `phone`) and email/card patterns before spans leave the process.
 
-## What observability resources are deployed to my resource group?
+### Key Spans & Metrics
+- **Traces:**
+  - `gpt_live.webrtc.create` and `gpt_live.sideband.attach`
+  - `gpt_live.delegation` (client delegation lifecycle with `snapshot_rev`)
+  - `decision.evaluate` (`Microsoft-Decision-1.1` latency, operation, model, question count)
+  - `domain_worker.run` and `tool.execute` (per-domain Responses API function calls)
+- **Metrics:**
+  - `decision.evaluate.duration_ms` & `decision.evaluate.count`
+  - `gpt_live.session.usage_seconds` (final cumulative audio seconds reported on `session.closed`)
 
-### Aspire Dashboard
+---
 
-The bicep infrastructure deploys Aspire Dashboard as a standalone ACA container called `aspire-dashboard`. You can find it in the list of resources in your resource group. Browse the dashboard by clicking the container link.
+## Deployed Observability Resources
 
-![Logical architecture](../../media/aspire_dashboard.png)
+### Aspire Dashboard (Internal-Only in Production)
+In Azure (`voice_agent/app/infra/main.bicep`), the `aspire-dashboard` Container App is deployed with **`external: false`** (VNet/environment-internal ingress only) and **`DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS=false`** so telemetry is never exposed publicly. Access it via VNet/VPN or Container Apps port-forwarding with an authenticated dashboard token.
 
-### Application Insights Resource
+### Application Insights
+Production traces, metrics, and redacted logs are shipped to Azure Monitor Application Insights for long-term querying, alerting, and KQL analysis.
 
-The bicep infrastructure deploys an Application Insights resource where you can observe your telemetry data. Use the following features to observe semantic kernel behavior in App Insights:
+---
 
-## Observe Application Behavior
+## Local Observability Setup
 
-### Local Configuration
+To inspect traces locally using Aspire Dashboard:
 
-You can see telemetry data if you are running the app locally, in a local dev container, or in Azure via `azd up`. It will not work if you're running in Github Codespaces. 
-
-If running locally or in a dev container, there are configuration steps to wire up the Aspire Dashboard:
-1. Update the `.env` file with this value: `TELEMETRY_SCENARIO=console,aspire_dashboard`
-1. Run this command to host the Aspire Dashboard in a local container:
+1. Start a local Aspire Dashboard container bound strictly to loopback (`127.0.0.1`):
 
    ```bash
-   docker run --rm -it -d -p 18888:18888 -p 4317:18889 -e DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS=true --name aspire-dashboard mcr.microsoft.com/dotnet/aspire-dashboard:9.0
+   docker run --rm -d \
+     -p 127.0.0.1:18888:18888 \
+     -p 127.0.0.1:4317:18889 \
+     --name aspire-dashboard \
+     mcr.microsoft.com/dotnet/aspire-dashboard:9.0
    ```
 
-If running locally (not in a dev container), update the `.env` file with this value: `ASPIRE_DASHBOARD_ENDPOINT=http://localhost:4317`
+   Retrieve the generated login URL and browser token from `docker logs aspire-dashboard`.
 
-No additional steps are needed if you are running the app that was deployed by `azd up`.
+2. Update `voice_agent/app/backend/.env`:
 
-### Conduct a conversation with the customer service agents
+   ```bash
+   TELEMETRY_SCENARIO=console,aspire_dashboard
+   ASPIRE_DASHBOARD_ENDPOINT=http://127.0.0.1:4317
+   ```
 
-Conduct a conversation with the customer service agents following this sequence:
-- Ask about your upcoming hotel stay
-- Upgrade the room to a suite
-- Ask about your upcoming flights
-- Upgrade your seat to Business class
+3. Run a conversation (for example: check your hotel stay, propose a Suite upgrade, click **Confirm** on screen, then ask about your flight or upload a boarding pass photo) and inspect the trace waterfall in Aspire Dashboard:
 
-### Observe application behavior in Aspire Dashboard
-
-- Go to your resource group in Azure Portal
-- Click on the `aspire-dashboard` resource
-- Click on the `Application URL` in the top right corner to navigate to the dashboard
 ![Logs](../../media/aspire_dashboard_logs.png)
-- Observe the application log showing the conversation you conducted. Locate an entry: "Function hotel_tools-load_user_reservation_info invoking." and click on the Trace link. This navigates you to the Trace page for that function call.
-- Observe the details of the trace, such as the duration and other metadata.
 ![Trace Details](../../media/aspire_dashboard_trace_details.png)
-- Click on the Traces navigation on the left.
-- Observe the sequence of function calls and confirm it matches the conversation you had. Drill into traces to see information as desired.
 ![Traces](../../media/aspire_dashboard_traces.png)
-- Click on the Metrics navigation on the left.
-- Click on the function duration metric to see the duration on the most recent function calls.
 ![Metrics](../../media/aspire_dashboard_metrics.png)
 
-
-## Application Environment Variables
-
-- You can disable specific OTEL destinations by adjusting the `TELEMETRY_SCENARIO` variable. By default it is `console,application_insights,aspire_dashboard`. You can remove any destination from the list by and re-deploy by this sequence:
-    - Go to the `backend` ACA app
-    - Click on containers
-    - Click on Environment Variables
-    - Adjust the value as desired
-    - Click `Deploy as new revision`. This will deploy a new revision of the backend app with your new value.
 ---
 #### Navigation: [Home](../../README.md) | [Previous Section](../02_setup/README.md) | [Next Section](../04_explore/README.md)
