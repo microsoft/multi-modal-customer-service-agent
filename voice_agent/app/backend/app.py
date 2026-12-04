@@ -1,4 +1,4 @@
-"""Hardened aiohttp backend entrypoint and HTTP/WebSocket API factory."""
+"""Hardened aiohttp backend entrypoint and full-duplex GPT-Live / Decision 1.1 API factory."""
 
 from __future__ import annotations
 
@@ -17,13 +17,20 @@ from db import (
     ProposalNotFoundError,
     ProposalStateError,
 )
+from decision_client import DecisionClient
+from domain_workers import DomainWorkerRunner
+from gpt_live_client import GptLiveClient, GptLiveProtocolError, SessionLifecycleReconciler
+from image_validator import ImageValidationError, decode_base64_image
+from orchestrator import LiveSessionOrchestrator
 from rtmt import RTMiddleTier
 from seed_demo_data import seed_demo_data
 from session_store import (
+    SessionConcurrencyLimitError,
     SessionCorruptError,
     SessionOwnershipError,
     SessionStore,
 )
+from telemetry import configure_telemetry
 
 load_dotenv()
 
@@ -73,14 +80,22 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
         return _json_error(exc.status, exc.code, exc.message)
     except SessionOwnershipError:
         return _json_error(403, "forbidden", "You do not have access to this session.")
+    except SessionConcurrencyLimitError as exc:
+        return _json_error(429, "concurrency_limit", str(exc))
     except SessionCorruptError:
         return _json_error(500, "session_corrupt", "Session data could not be loaded.")
+    except ImageValidationError as exc:
+        return _json_error(exc.status, "invalid_image", exc.message)
+    except GptLiveProtocolError as exc:
+        return _json_error(502, "gpt_live_error", str(exc))
     except ProposalNotFoundError:
         return _json_error(404, "not_found", "Action proposal not found.")
     except ProposalStateError as exc:
         return _json_error(409, "proposal_conflict", str(exc))
     except MutationExecutionError as exc:
         return _json_error(500, "mutation_failed", str(exc))
+    except KeyError:
+        return _json_error(404, "not_found", "Requested resource was not found.")
     except web.HTTPException:
         raise
     except Exception:
@@ -94,9 +109,14 @@ def create_app(
     db: Optional[DatabaseManager] = None,
     session_store: Optional[SessionStore] = None,
     auth_service: Optional[AuthService] = None,
+    decision_client: Optional[DecisionClient] = None,
+    gpt_live_client: Optional[GptLiveClient] = None,
+    domain_worker_runner: Optional[DomainWorkerRunner] = None,
+    start_reconciler: bool = True,
 ) -> web.Application:
     cfg = settings or Settings.from_env()
     cfg.validate_runtime_security()
+    configure_telemetry(cfg)
 
     db_mgr = db or DatabaseManager(
         flight_db_url=cfg.flight_db_url,
@@ -105,7 +125,30 @@ def create_app(
     )
     store = session_store or SessionStore(cfg)
     auth = auth_service or AuthService(cfg, db_mgr, store)
-    rtmt = RTMiddleTier(cfg, auth, store, db_mgr)
+    dec_client = decision_client or DecisionClient(cfg)
+    live_client = gpt_live_client or GptLiveClient(cfg)
+    worker_runner = domain_worker_runner or DomainWorkerRunner(cfg)
+    orchestrator = LiveSessionOrchestrator(
+        cfg,
+        db_mgr,
+        store,
+        auth,
+        dec_client,
+        live_client,
+        worker_runner,
+    )
+    reconciler = SessionLifecycleReconciler(
+        store,
+        live_client,
+        active_local_session_ids=orchestrator.active_local_session_ids,
+    )
+    rtmt = RTMiddleTier(
+        cfg,
+        auth,
+        store,
+        db_mgr,
+        ws_bridge_handler=orchestrator.bridge_realtime_ws,
+    )
 
     app = web.Application(
         middlewares=[error_middleware],
@@ -115,15 +158,25 @@ def create_app(
     app["db"] = db_mgr
     app["session_store"] = store
     app["auth_service"] = auth
+    app["decision_client"] = dec_client
+    app["gpt_live_client"] = live_client
+    app["orchestrator"] = orchestrator
+    app["reconciler"] = reconciler
     app["rtmt"] = rtmt
 
-    async def on_startup(application: web.Application) -> None:
+    async def on_startup(_application: web.Application) -> None:
         await db_mgr.init_models()
         if cfg.auth_mode == "dev_local":
             await seed_demo_data(db_mgr)
             logger.info("Local dev mode active: seeded isolated demo personas (alice, bob).")
+        if start_reconciler:
+            reconciler.start()
 
-    async def on_cleanup(application: web.Application) -> None:
+    async def on_cleanup(_application: web.Application) -> None:
+        await reconciler.stop()
+        await orchestrator.shutdown()
+        await dec_client.close()
+        await live_client.close()
         await auth.close()
         await store.close()
         await db_mgr.close()
@@ -150,8 +203,7 @@ def create_app(
     async def dev_token(request: web.Request) -> web.Response:
         body = await _read_json_body(request, cfg.max_json_body_bytes)
         persona = str(body.get("persona") or "alice")
-        result = auth.mint_dev_token(persona)
-        return web.json_response(result)
+        return web.json_response(auth.mint_dev_token(persona))
 
     async def ws_ticket(request: web.Request) -> web.Response:
         auth_ctx: AuthContext = await auth.authenticate_request(request)
@@ -189,14 +241,15 @@ def create_app(
             }
         )
 
-    # ---------------------- Session & Authoritative Action Confirmation ----------------------
+    # ---------------------- Live WebRTC + Sideband & Control Endpoints ----------------------
 
     async def create_session_endpoint(request: web.Request) -> web.Response:
         auth_ctx = await auth.authenticate_request(request)
         record = await store.create_session(
             owner_principal_id=auth_ctx.principal_id,
             customer_id=auth_ctx.customer_id,
-            active_domain=rtmt.default_agent.get("name", "hotel_agent"),
+            active_domain=orchestrator.default_domain,
+            lease_owner=orchestrator.lease_owner,
         )
         return web.json_response(
             {
@@ -207,14 +260,104 @@ def create_app(
             status=201,
         )
 
+    async def create_live_webrtc_session(request: web.Request) -> web.Response:
+        auth_ctx = await auth.authenticate_request(request)
+        body = await _read_json_body(request, cfg.max_json_body_bytes)
+        sdp_offer = str(body.get("sdp") or "").strip()
+        if not sdp_offer:
+            return _json_error(400, "missing_sdp", "WebRTC SDP offer is required.")
+        voice = body.get("voice")
+        result = await orchestrator.create_webrtc_session(
+            auth_ctx,
+            sdp_offer=sdp_offer,
+            voice=str(voice) if voice else None,
+        )
+        return web.json_response(result, status=201)
+
+    async def session_events_ws(request: web.Request) -> web.WebSocketResponse:
+        session_id = request.match_info["session_id"]
+        auth_ctx, negotiated_proto, _ticket_sid = await auth.authenticate_websocket(
+            request,
+            expected_purpose="events",
+            expected_session_id=session_id,
+        )
+        record = await store.get_session(session_id, owner_principal_id=auth_ctx.principal_id)
+        if record is None:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": "session_not_found", "message": "Session not found."}),
+                content_type="application/json",
+            )
+
+        ws = web.WebSocketResponse(protocols=(negotiated_proto,))
+        await ws.prepare(request)
+        orchestrator.register_control_ws(session_id, auth_ctx, ws)
+        try:
+            await ws.send_json(
+                {
+                    "type": "control.connected",
+                    "session_id": record.session_id,
+                    "active_domain": record.active_domain,
+                    "display_name": auth_ctx.display_name,
+                }
+            )
+            async for msg in ws:
+                if msg.type != web.WSMsgType.TEXT:
+                    continue
+                try:
+                    data = json.loads(msg.data)
+                except json.JSONDecodeError:
+                    continue
+                if data.get("type") == "ping":
+                    await ws.send_json({"type": "pong"})
+        finally:
+            orchestrator.unregister_control_ws(session_id, ws)
+        return ws
+
+    async def upload_session_image(request: web.Request) -> web.Response:
+        auth_ctx = await auth.authenticate_request(request)
+        session_id = request.match_info["session_id"]
+
+        content_type = (request.content_type or "").lower()
+        caption = ""
+        image_bytes = b""
+
+        if content_type.startswith("multipart/"):
+            reader = await request.multipart()
+            async for part in reader:
+                if part.name == "caption":
+                    caption = (await part.text()).strip()
+                elif part.name in {"image", "file"}:
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        chunk = await part.read_chunk(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > cfg.max_request_body_bytes:
+                            return _json_error(413, "payload_too_large", "Image exceeds upload limit.")
+                        chunks.append(chunk)
+                    image_bytes = b"".join(chunks)
+        else:
+            body = await _read_json_body(request, cfg.max_request_body_bytes)
+            caption = str(body.get("caption") or "").strip()
+            raw_b64 = str(body.get("image_base64") or "").strip()
+            if not raw_b64:
+                return _json_error(400, "missing_image", "Image payload is required.")
+            image_bytes = decode_base64_image(raw_b64)
+
+        analysis = await orchestrator.handle_image_upload(
+            auth_ctx,
+            session_id,
+            image_bytes=image_bytes,
+            caption=caption,
+        )
+        return web.json_response({"status": "analyzed", "analysis": analysis}, status=200)
+
     async def confirm_action_endpoint(request: web.Request) -> web.Response:
         auth_ctx = await auth.authenticate_request(request)
         session_id = request.match_info["session_id"]
         proposal_id = request.match_info["proposal_id"]
-
-        record = await store.get_session(session_id, owner_principal_id=auth_ctx.principal_id)
-        if record is None:
-            return _json_error(404, "session_not_found", "Session not found.")
 
         idem_key = (request.headers.get("Idempotency-Key") or "").strip()
         if not idem_key:
@@ -223,14 +366,11 @@ def create_app(
         if not idem_key:
             return _json_error(400, "missing_idempotency_key", "Idempotency-Key header is required.")
 
-        outcome = await db_mgr.confirm_and_execute_proposal(
-            proposal_id=proposal_id,
-            principal_id=auth_ctx.principal_id,
-            customer_id=auth_ctx.customer_id,
-            session_id=record.session_id,
-            session_epoch=record.session_epoch,
+        outcome = await orchestrator.confirm_action(
+            auth_ctx,
+            session_id,
+            proposal_id,
             idempotency_key=idem_key,
-            require_already_approved=False,
         )
         return web.json_response(outcome, status=200)
 
@@ -239,18 +379,16 @@ def create_app(
         session_id = request.match_info["session_id"]
         proposal_id = request.match_info["proposal_id"]
 
-        record = await store.get_session(session_id, owner_principal_id=auth_ctx.principal_id)
-        if record is None:
-            return _json_error(404, "session_not_found", "Session not found.")
-
-        cancelled = await db_mgr.cancel_proposal(
-            proposal_id=proposal_id,
-            principal_id=auth_ctx.principal_id,
-            session_id=record.session_id,
-        )
+        cancelled = await orchestrator.cancel_action(auth_ctx, session_id, proposal_id)
         if not cancelled:
             return _json_error(404, "not_found", "Pending action proposal not found.")
         return web.json_response({"status": "cancelled", "proposal_id": proposal_id})
+
+    async def close_live_session(request: web.Request) -> web.Response:
+        auth_ctx = await auth.authenticate_request(request)
+        session_id = request.match_info["session_id"]
+        result = await orchestrator.close_session(auth_ctx, session_id)
+        return web.json_response(result, status=200)
 
     app.add_routes(
         [
@@ -260,8 +398,12 @@ def create_app(
             web.post("/api/auth/ws-ticket", ws_ticket),
             web.get("/api/auth/me", auth_me),
             web.post("/api/sessions", create_session_endpoint),
+            web.post("/api/live/sessions", create_live_webrtc_session),
+            web.get("/api/live/sessions/{session_id}/events", session_events_ws),
+            web.post("/api/live/sessions/{session_id}/images", upload_session_image),
             web.post("/api/live/sessions/{session_id}/actions/{proposal_id}/confirm", confirm_action_endpoint),
             web.post("/api/live/sessions/{session_id}/actions/{proposal_id}/cancel", cancel_action_endpoint),
+            web.post("/api/live/sessions/{session_id}/close", close_live_session),
         ]
     )
     rtmt.attach_to_app(app, "/realtime")

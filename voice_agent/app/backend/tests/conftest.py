@@ -29,6 +29,7 @@ def isolated_settings(tmp_path: Path) -> Settings:
         max_concurrent_sessions_per_user=2,
         proposal_ttl_seconds=120,
         ws_ticket_ttl_seconds=60,
+        telemetry_scenario="none",
         is_cloud_runtime=False,
     )
 
