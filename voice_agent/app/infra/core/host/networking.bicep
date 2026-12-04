@@ -22,44 +22,6 @@ param containerAppsSubnetName string = 'containerapps-subnet'
 @description('Address prefix for the Container Apps subnet.')
 param containerAppsSubnetPrefix string
 
-// Create the virtual network
-resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-04-01' = {
-  name: vnetName
-  location: location
-  tags: tags
-  properties: {
-    addressSpace: {
-      addressPrefixes: [
-        vnetAddressPrefix
-      ]
-    }
-    subnets: [
-      {
-        name: containerAppsSubnetName
-        properties: {
-          addressPrefix: containerAppsSubnetPrefix
-          privateEndpointNetworkPolicies: 'Disabled'
-          privateLinkServiceNetworkPolicies: 'Enabled'
-        }
-      }
-      {
-        name: infrastructureSubnetName
-        properties: {
-          addressPrefix: infrastructureSubnetPrefix
-          delegations: [
-            {
-              name: 'Microsoft.App.environments'
-              properties: {
-                serviceName: 'Microsoft.App/environments'
-              }
-            }
-          ]
-        }
-      }
-    ]
-  }
-}
-
 // Add a Network Security Group (NSG) rule to allow inbound 443 traffic on the container apps subnet
 resource containerAppsSubnetNsg 'Microsoft.Network/networkSecurityGroups@2023-04-01' = {
   name: '${containerAppsSubnetName}-nsg'
@@ -149,24 +111,52 @@ resource containerAppsSubnetNsg 'Microsoft.Network/networkSecurityGroups@2023-04
   }
 }
 
-// Associate the NSG with the container apps subnet
-resource containerAppsSubnetNsgAssociation 'Microsoft.Network/virtualNetworks/subnets@2023-04-01' = {
-  parent: virtualNetwork
-  name: containerAppsSubnetName
+// Create the virtual network with inline NSG association on containerAppsSubnet
+// and Microsoft.App/environments delegation on infrastructureSubnet.
+resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-04-01' = {
+  name: vnetName
+  location: location
+  tags: tags
   properties: {
-    addressPrefix: containerAppsSubnetPrefix
-    networkSecurityGroup: {
-      id: containerAppsSubnetNsg.id
+    addressSpace: {
+      addressPrefixes: [
+        vnetAddressPrefix
+      ]
     }
-    privateEndpointNetworkPolicies: 'Disabled'
-    privateLinkServiceNetworkPolicies: 'Enabled'
+    subnets: [
+      {
+        name: containerAppsSubnetName
+        properties: {
+          addressPrefix: containerAppsSubnetPrefix
+          networkSecurityGroup: {
+            id: containerAppsSubnetNsg.id
+          }
+          privateEndpointNetworkPolicies: 'Disabled'
+          privateLinkServiceNetworkPolicies: 'Enabled'
+        }
+      }
+      {
+        name: infrastructureSubnetName
+        properties: {
+          addressPrefix: infrastructureSubnetPrefix
+          delegations: [
+            {
+              name: 'Microsoft.App.environments'
+              properties: {
+                serviceName: 'Microsoft.App/environments'
+              }
+            }
+          ]
+        }
+      }
+    ]
   }
 }
 
-// Output the subnet details
+// Output the subnet details (subnets[0] = containerAppsSubnet, subnets[1] = delegated infrastructureSubnet)
 output vnetId string = virtualNetwork.id
 output vnetName string = virtualNetwork.name
-output infrastructureSubnetId string = virtualNetwork.properties.subnets[0].id
-output containerAppsSubnetId string = virtualNetwork.properties.subnets[1].id
+output containerAppsSubnetId string = virtualNetwork.properties.subnets[0].id
+output infrastructureSubnetId string = virtualNetwork.properties.subnets[1].id
 output infrastructureSubnetName string = infrastructureSubnetName
 output containerAppsSubnetName string = containerAppsSubnetName

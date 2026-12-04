@@ -1,107 +1,123 @@
-# Setup your Environment 
+# Setup your Environment
 
-## Running this sample
+## Prerequisites
 
-We'll follow 4 steps to get this example running in your own environment: pre-requisites, creating an index, setting up the environment, and running the app.
+You need a **Microsoft Foundry / Azure AI Services** resource (`kind: AIServices`, `disableLocalAuth: true` recommended) with the following model deployments (all provisioned automatically by `voice_agent/app/infra/main.bicep`):
 
-### Pre-requisites
+1. **`gpt-live-1`** (`OpenAI`, `GlobalStandard`) — full-duplex voice session transport.
+2. **`gpt-4.1`** (`OpenAI`, `GlobalStandard`) — Azure OpenAI Responses API domain workers.
+3. **`Microsoft-Decision-1.1`** (`Microsoft`, version `1`, `DataZoneStandard` or `GlobalStandard`) — fast single-pass domain routing, urgency scoring, policy gates, and multimodal image triage.
+4. **`text-embedding-3-small`** (`OpenAI`, version `1`, `Standard`) — policy knowledge base embeddings (optional offline generation via `scripts/generate_policy_embeddings.py`; deterministic BM25 lexical fallback works out of the box).
+5. *(Optional)* **`Microsoft-Decision-1`** (`Microsoft`, version `1`) — supported `type: "decision"` evaluation judge for `azure-ai-evaluation>=1.18.11`.
 
-You'll need instances of the following Azure services. You can re-use service instances you have already or create new ones.
+Grant your developer identity (or the deployed User-Assigned Managed Identity) **Cognitive Services OpenAI User** and **Foundry User** (`Azure AI User`) roles on the resource group.
 
-1. [Azure OpenAI](https://ms.portal.azure.com/#create/Microsoft.CognitiveServicesOpenAI), with 2 model deployments, one of the **gpt-4o-realtime-preview** model, a regular **gpt-4o-mini** model.
-1. [Optional] Train an intent_detection model with a SLM using Azure AI Studio. Check [the training data](./intent_detection_model)
+---
 
-### Setting up the environment
+## Setting up Environment Variables
 
-The app needs to know which service endpoints to use for the Azure OpenAI and Azure AI Search. The following variables can be set as environment variables, or you can create a ".env" file in the "app/backend/" directory with this content.
-
-The voice agent can use a fine-tuned SLM deployment to classify intent to minimize latency. If you do not have this deployment available then you can use the Azure OpenAI **gpt-4o-mini** deployment, which is fast enough to classify intent with minimal impact on latency. To use **gpt-4o-mini** leave the `INTENT_SHIFT_API_*` env variables empty and supply `AZURE_OPENAI_4O_MINI_DEPLOYMENT`.
+Copy `voice_agent/app/backend/.env.sample` to `voice_agent/app/backend/.env` and configure the explicit dual endpoints:
 
 ```bash
-AZURE_OPENAI_ENDPOINT="https://.openai.azure.com/"
-AZURE_OPENAI_API_KEY=
-AZURE_OPENAI_API_VERSION=2024-10-01-preview
-AZURE_OPENAI_CHAT_DEPLOYMENT=gpt-4o-mini
-AZURE_OPENAI_EMB_DEPLOYMENT="text-embedding-ada-002"
-AZURE_OPENAI_EMB_ENDPOINT= [Optional] if different from your realtime endpoint
-AZURE_OPENAI_EMB_API_KEY= [Optional] if providing an embedding endpoint
-AZURE_OPENAI_4O_MINI_DEPLOYMENT=YOUR_AZURE_OPENAI_4O_MINI_DEPLOYMENT_NAME
-INTENT_SHIFT_API_KEY=
-INTENT_SHIFT_API_URL=https://YOUR_ML_DEPLOYMENT.westus2.inference.ml.azure.com/score
-INTENT_SHIFT_API_DEPLOYMENT=YOUR_ML_DEPLOYMENT_NAME
-AZURE_OPENAI_API_VERSION=2024-10-01-preview
-AZURE_OPENAI_REALTIME_DEPLOYMENT_NAME=gpt-4o-realtime-preview
+# Local development only (blocked automatically in cloud/production runtimes)
+AUTH_MODE=dev_local
+REQUIRE_SHARED_STATE=false
+
+# Explicit dual Microsoft Foundry / Azure OpenAI endpoints (Entra ID auth via az login / Managed Identity)
+AZURE_OPENAI_ENDPOINT="https://YOUR-RESOURCE.openai.azure.com"
+AZURE_FOUNDRY_ENDPOINT="https://YOUR-RESOURCE.services.ai.azure.com"
+AZURE_OPENAI_API_VERSION=2025-04-01-preview
+
+# Model deployments
+AZURE_OPENAI_GPT_LIVE_DEPLOYMENT=gpt-live-1
+VOICE_NAME=ash
+GPT_LIVE_DELEGATION_MODE=client
+AZURE_OPENAI_RESPONSES_DEPLOYMENT=gpt-4.1
+MICROSOFT_DECISION_DEPLOYMENT=Microsoft-Decision-1.1
+DECISION_ROUTING_THRESHOLD=0.75
+AZURE_OPENAI_EMB_DEPLOYMENT=text-embedding-3-small
 ```
 
-### Running the app
+> **Production deployments:** Always use `AUTH_MODE=entra`, configure `ENTRA_TENANT_ID` and `ENTRA_AUDIENCE`, set `REQUIRE_SHARED_STATE=true` with a TLS-enabled `AZURE_REDIS_ENDPOINT`, and populate `principal_entitlements` mapping verified `(tenant_id, object_id)` principals to customer records.
 
-#### GitHub Codespaces
+*(Optional)* Regenerate policy embeddings for `text-embedding-3-small`:
 
-You can run this repo virtually by using GitHub Codespaces, which will open a web-based VS Code in your browser:
+```bash
+cd voice_agent/app/backend
+python scripts/generate_policy_embeddings.py
+```
 
-[![Open in GitHub Codespaces](https://img.shields.io/static/v1?style=for-the-badge&label=GitHub+Codespaces&message=Open&color=brightgreen&logo=github)](https://github.com/codespaces/new?hide_repo_select=true&ref=main&skip_quickstart=true&machine=basicLinux32gb&repo=840462613&devcontainer_path=.devcontainer%2Fdevcontainer.json&geo=WestUs2)
+---
 
-Once the codespace opens (this may take several minutes), open a new terminal.
+## Running Locally
 
-#### VS Code Dev Containers
+### Prerequisites
+- [Node.js 22+](https://nodejs.org/en)
+- [Python 3.11+](https://www.python.org/downloads/)
+- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az login` for Entra ID access to Foundry)
 
-You can run the project in your local VS Code Dev Container using the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers):
+### Start Backend & Frontend
 
-1. Start Docker Desktop (install it if not already installed)
-2. Open the project:
+Windows (PowerShell):
 
-    [![Open in Dev Containers](https://img.shields.io/static/v1?style=for-the-badge&label=Dev%20Containers&message=Open&color=blue&logo=visualstudiocode)](https://vscode.dev/redirect?url=vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=https://github.com/microsoft/multi-modal-customer-service-agent)
-3. In the VS Code window that opens, once the project files show up (this may take several minutes), open a new terminal.
+```pwsh
+cd voice_agent\app
+pwsh .\start.ps1
+```
 
-#### Local environment
+Linux / macOS:
 
-1. Install the required tools:
-   - [Node.js](https://nodejs.org/en)
-   - [Python >=3.11](https://www.python.org/downloads/)
-      - **Important**: Python and the pip package manager must be in the path in Windows for the setup scripts to work.
-      - **Important**: Ensure you can run `python --version` from console. On Ubuntu, you might need to run `sudo apt install python-is-python3` to link `python` to `python3`.
-   - [Powershell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
+```bash
+cd voice_agent/app
+./start.sh
+```
 
-1. Clone the repo (`git clone https://github.com/microsoft/multi-modal-customer-service-agent`)
-1. Ensure env variables are set per [Setting up the environment](#2-setting-up-the-environment)
-1. Run this command to start the app:
+- **Frontend (Vite dev server with same-origin proxy):** `http://127.0.0.1:5173`
+- **Backend health check:** `http://127.0.0.1:8765/health`
 
-   Windows:
+In `dev_local` mode, two isolated demo personas are seeded automatically:
+- **Alice Johnson** (`customer_id: 12345`)
+- **Bob Smith** (`customer_id: 67890`)
 
-   ```pwsh
-   cd voice_agent\app
-   pwsh .\start.ps1
-   ```
+Use the header persona switcher to verify strict per-principal session and booking isolation.
 
-   Linux/Mac:
+---
 
-   ```bash
-   cd voice_agent/app
-   ./start.sh
-   ```
+## Running Automated Tests & Builds
 
-1. The app is available on http://localhost:8765
+```bash
+# Backend security, Decision 1.1, GPT-Live, and orchestrator tests
+cd voice_agent/app/backend
+pip install -r requirements-dev.txt
+pytest -v
 
-#### Deploy to Azure using azd
+# Frontend TypeScript & Vite production build
+cd ../frontend
+npm ci
+npm run build
 
-1. Download and install [azd](https://aka.ms/azd/install) (Azure Developer CLI)
+# Bicep compilation check
+az bicep build --file ../infra/main.bicep --stdout > /dev/null
+```
 
-1. Change directory to:
+---
 
-   ```bash
-   cd voice_agent/app
-   ```
+## Deploy to Azure using `azd`
 
-1. Execute this command:
+1. Install [Azure Developer CLI (`azd`)](https://aka.ms/azd/install).
+2. Configure Entra ID parameters (`ENTRA_TENANT_ID`, `ENTRA_AUDIENCE`, `ENTRA_CLIENT_ID`, `ENTRA_SCOPE`, and `AZURE_REDIS_ENDPOINT`) in your `azd` environment (`azd env set ...`).
+3. Deploy:
 
-   ```bash
-   azd up
-   ```
+```bash
+cd voice_agent/app
+azd up
+```
 
-1. When prompted provided the following names:
-   1. Environment name (used as the name of the new or existing resource group to deploy into)
-   1. Azure Subscription to use
-   1. Azure location to use
+4. *(Brownfield environments)* Run the post-deployment hardening audit script to confirm internal-only ingress, `disableLocalAuth: true`, and least-privilege RBAC:
+
+```pwsh
+pwsh ./infra/scripts/verify-hardening.ps1 -ResourceGroup <rg> -CognitiveAccountName <account>
+```
 
 ---
 #### Navigation: [Home](../../README.md) | [Previous Section](../01_architecture/README.md) | [Next Section](../03_observability/README.md)

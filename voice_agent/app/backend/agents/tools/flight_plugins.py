@@ -1,228 +1,373 @@
-from typing import Annotated, Any  
-from semantic_kernel.functions import kernel_function  
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey  
-from sqlalchemy.ext.declarative import declarative_base  
-from sqlalchemy.orm import sessionmaker, relationship 
-from sqlalchemy.exc import SQLAlchemyError 
-from datetime import datetime, timedelta  
-from dateutil import parser  
-import random  
-import os  
-import json  
-from dotenv import load_dotenv  
-from pathlib import Path  
-from scipy import spatial  
-from openai import AzureOpenAI  
-  
-  
-# Constants for Azure OpenAI  
-AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")  
-AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")  
-AZURE_OPENAI_EMB_DEPLOYMENT = os.getenv("AZURE_OPENAI_EMB_DEPLOYMENT")
-AZURE_OPENAI_EMB_ENDPOINT = os.getenv("AZURE_OPENAI_EMB_ENDPOINT", AZURE_OPENAI_ENDPOINT)
-AZURE_OPENAI_EMB_API_KEY = os.getenv("AZURE_OPENAI_EMB_API_KEY", AZURE_OPENAI_API_KEY)
-AZURE_OPENAI_CHAT_DEPLOYMENT = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")  
-  
-# SQLAlchemy setup  
-Base = declarative_base()  
-sqllite_db_path = os.environ.get("SQLITE_DB_PATH", "./data/flight_db.db")  
-engine = create_engine(f'sqlite:///{sqllite_db_path}')  
-Session = sessionmaker(bind=engine)  
-session = Session()  
-  
-# Database models  
-class Customer(Base):  
-    __tablename__ = 'customers'  
-    id = Column(String, primary_key=True)  
-    name = Column(String)  
-    flights = relationship('Flight', backref='customer')  
-  
-class Flight(Base):  
-    __tablename__ = 'flights'  
-    id = Column(Integer, primary_key=True, autoincrement=True)  
-    customer_id = Column(String, ForeignKey('customers.id'))  
-    ticket_num = Column(String)  
-    flight_num = Column(String)  
-    airline = Column(String)  
-    seat_num = Column(String)  
-    departure_airport = Column(String)  
-    arrival_airport = Column(String)  
-    departure_time = Column(DateTime)  
-    arrival_time = Column(DateTime)  
-    ticket_class = Column(String)  
-    gate = Column(String)  
-    status = Column(String)  
-  
-Base.metadata.create_all(engine)  
-  
-# Azure OpenAI client setup  
-embedding_client = AzureOpenAI(  
-    api_key=AZURE_OPENAI_EMB_API_KEY,  
-    azure_endpoint=AZURE_OPENAI_EMB_ENDPOINT,  
-    api_version="2023-12-01-preview"  
-)  
-  
-def get_embedding(text: str, model: str = AZURE_OPENAI_EMB_DEPLOYMENT) -> list[float]:  
-    """Generate text embeddings using Azure OpenAI."""  
-    text = text.replace("\n", " ")  
-    return embedding_client.embeddings.create(input=[text], model=model).data[0].embedding  
-  
-class SearchClient:  
-    """Client for performing semantic search on a knowledge base."""  
-    def __init__(self, emb_map_file_path: str):  
-        with open(emb_map_file_path) as file:  
-            self.chunks_emb = json.load(file)  
-  
-    def find_article(self, question: str, topk: int = 3) -> str:  
-        """Find relevant articles based on cosine similarity."""  
-        input_vector = get_embedding(question)  
-        cosine_list = [  
-            (item['id'], item['policy_text'], 1 - spatial.distance.cosine(input_vector, item['policy_text_embedding']))  
-            for item in self.chunks_emb  
-        ]  
-        cosine_list.sort(key=lambda x: x[2], reverse=True)  
-        cosine_list = cosine_list[:topk]  
-  
-        return "\n".join(f"{chunk_id}\n{content}" for chunk_id, content, _ in cosine_list)  
-search_client = SearchClient("./data/flight_policy.json")
-def query_flight_by_ticket(ticket_num: str):  
-    return session.query(Flight).filter_by(ticket_num=ticket_num, status="open").first()  
-  
-# Kernel functions  
-class Flight_Tools:  
-    """Class to hold flight-related tools."""  
-    agent_name = "flight_agent"
-  
-    @kernel_function(  
-        name="search_airline_knowledgebase",  
-        description="Search the airline knowledge base to answer airline policy questions."  
-    )  
-    async def search_airline_knowledgebase(self,  
-        search_query: Annotated[str, "The search query to use to search the knowledge base."]  
-    ) -> str:  
-        return search_client.find_article(search_query)  
-  
-    @kernel_function(  
-        name="query_flights",  
-        description="Query the list of available flights for a given departure airport code, arrival airport code and departure time."  
-    )  
-    async def query_flights(self,  
-        from_: Annotated[str, "The departure airport code."],  
-        to: Annotated[str, "The arrival airport code."],  
-        departure_time: Annotated[str, "The departure time."]  
-    ) -> str:  
-        def get_new_times(departure_time, delta):  
-            dp_dt = parser.parse(departure_time)  
-            new_dp_dt = dp_dt + timedelta(hours=delta)  
-            new_ar_dt = new_dp_dt + timedelta(hours=2)  
-            return new_dp_dt.strftime("%Y-%m-%dT%H:%M:%S"), new_ar_dt.strftime("%Y-%m-%dT%H:%M:%S")  
-  
-        flights = ""  
-        for flight_num, delta in [("AA479", -1), ("AA490", -2), ("AA423", -3)]:  
-            new_departure_time, new_arrival_time = get_new_times(departure_time, delta)  
-            flights += f"Flight number: {flight_num}, From: {from_}, To: {to}, Departure: {new_departure_time}, Arrival: {new_arrival_time}, Status: On time.\n"  
-        return flights  
-  
-    @kernel_function(  
-        name="check_flight_status",  
-        description="Checks the flight status for a flight."  
-    )  
-    async def check_flight_status(self,  
-        flight_num: Annotated[str, "The flight number."],  
-        from_: Annotated[str, "The departure airport code."]  
-    ) -> str:  
-        flight = session.query(Flight).filter_by(flight_num=flight_num, departure_airport=from_, status="open").first()  
-        if flight:  
-            return json.dumps({  
-                'flight_num': flight.flight_num,  
-                'departure_airport': flight.departure_airport,  
-                'arrival_airport': flight.arrival_airport,  
-                'departure_time': flight.departure_time.strftime('%Y-%m-%d %H:%M'),  
-                'arrival_time': flight.arrival_time.strftime('%Y-%m-%d %H:%M'),  
-                'status': flight.status  
-            })  
-        return f"Cannot find status for the flight {flight_num} from {from_}."  
-  
-    @kernel_function(  
-        name="confirm_flight_change",  
-        description="Execute the flight change after confirming with the customer."  
-    )  
-    async def confirm_flight_change(self,  
-        current_ticket_number: Annotated[str, "The current ticket number."],  
-        new_flight_number: Annotated[str, "The new flight number."],  
-        new_departure_time: Annotated[str, "The new departure time."],  
-        new_arrival_time: Annotated[str, "The new arrival time."]  
-    ) -> str:  
-        charge = 80  
-        old_flight = query_flight_by_ticket(current_ticket_number)  
-        if old_flight:  
-            new_ticket_num = str(random.randint(1000000000, 9999999999))  
-            new_flight = Flight(  
-                id=new_ticket_num,  
-                ticket_num=new_ticket_num,  
-                customer_id=old_flight.customer_id,  
-                flight_num=new_flight_number,  
-                seat_num=old_flight.seat_num,  
-                airline=old_flight.airline,  
-                departure_airport=old_flight.departure_airport,  
-                arrival_airport=old_flight.arrival_airport,  
-                departure_time=datetime.strptime(new_departure_time, '%Y-%m-%d %H:%M'),  
-                arrival_time=datetime.strptime(new_arrival_time, '%Y-%m-%d %H:%M'),  
-                ticket_class=old_flight.ticket_class,  
-                gate=old_flight.gate,  
-                status="open"  
-            )  
-            try:
-                with session.begin():
-                    session.add(new_flight)
-                    old_flight.status = "cancelled"
-                    session.commit()
+"""Per-session authenticated flight domain tools backed by async SQLAlchemy 2.x."""
 
-                return (f"Your new flight is {new_flight_number}, departing from {new_flight.departure_airport} to {new_flight.arrival_airport} "
-                        f"on {new_departure_time}, arriving at {new_arrival_time}. Your new ticket number is {new_ticket_num}. "
-                        f"Your credit card has been charged ${charge}.")
-            except SQLAlchemyError as e:
-                session.rollback()
-                return f"Failed to change the flight due to an error: {str(e)}"  
- 
-        return "Could not find the current ticket to change."  
-  
-    @kernel_function(  
-        name="check_change_booking",  
-        description="Check the feasibility and outcome of a presumed flight change."  
-    )  
-    async def check_change_booking(self,  
-        current_ticket_number: Annotated[str, "The current ticket number."],  
-        current_flight_number: Annotated[str, "The current flight number."],  
-        new_flight_number: Annotated[str, "The new flight number."],  
-        from_: Annotated[str, "The departure airport code."]  
-    ) -> str:  
-        charge = 80  
-        return f"Changing your ticket from {current_flight_number} to {new_flight_number}, departing from {from_}, would cost ${charge}."  
-  
-    @kernel_function(  
-        name="load_user_flight_info",  
-        description="Loads the flight information for a user."  
-    )  
-    async def load_user_flight_info(self,  
-        user_id: Annotated[str, "The user id."]  
-    ) -> str:  
-        flights = session.query(Flight).filter_by(customer_id=user_id, status="open").all()  
-        if not flights:  
-            return "Sorry, we cannot find any flight information for you."  
-        return json.dumps([  
-            {  
-                'airline': flight.airline,  
-                'flight_num': flight.flight_num,  
-                'seat_num': flight.seat_num,  
-                'departure_airport': flight.departure_airport,  
-                'arrival_airport': flight.arrival_airport,  
-                'departure_time': flight.departure_time.strftime('%Y-%m-%d %H:%M'),  
-                'arrival_time': flight.arrival_time.strftime('%Y-%m-%d %H:%M'),  
-                'ticket_class': flight.ticket_class,  
-                'ticket_num': flight.ticket_num,  
-                'gate': flight.gate,  
-                'status': flight.status  
-            }  
-            for flight in flights  
-        ])  
+from __future__ import annotations
+
+import json
+import logging
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Optional
+
+from dateutil import parser as dateutil_parser
+from sqlalchemy import select
+
+from auth import AuthContext
+from db import (
+    DatabaseManager,
+    Flight,
+    MutationExecutionError,
+    ProposalNotFoundError,
+    ProposalStateError,
+    compute_flight_version,
+)
+from search import PolicySearchClient
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_FLIGHT_POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "flight_policy.json"
+
+
+class FlightTools:
+    """Flight-domain tools bound to a single immutable AuthContext and session."""
+
+    agent_name = "flight_agent"
+
+    def __init__(
+        self,
+        auth_ctx: AuthContext,
+        db: DatabaseManager,
+        *,
+        session_id: str,
+        session_epoch: int = 1,
+        snapshot_rev_provider: Optional[Callable[[], int]] = None,
+        proposal_callback: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
+        grounding_callback: Optional[Callable[[list[dict[str, str]]], Awaitable[None]]] = None,
+        search_client: Optional[Any] = None,
+        proposal_ttl_seconds: int = 120,
+    ) -> None:
+        self._auth_ctx = auth_ctx
+        self._db = db
+        self._session_id = session_id
+        self._session_epoch = session_epoch
+        self._snapshot_rev_provider = snapshot_rev_provider or (lambda: 0)
+        self._proposal_callback = proposal_callback
+        self._grounding_callback = grounding_callback
+        self._search_client = search_client or PolicySearchClient(
+            DEFAULT_FLIGHT_POLICY_PATH,
+            entity_field="airline",
+        )
+        self._proposal_ttl_seconds = proposal_ttl_seconds
+
+    @staticmethod
+    def tool_definitions() -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "name": "search_airline_knowledgebase",
+                "description": "Search the airline policy knowledge base to answer airline policy questions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "search_query": {"type": "string", "description": "The airline policy question or search query."}
+                    },
+                    "required": ["search_query"],
+                },
+            },
+            {
+                "type": "function",
+                "name": "query_flights",
+                "description": "Query available flights for a given departure airport, arrival airport, and departure time.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "from_": {"type": "string", "description": "Departure airport code."},
+                        "to": {"type": "string", "description": "Arrival airport code."},
+                        "departure_time": {"type": "string", "description": "Desired departure time (ISO or YYYY-MM-DD HH:MM)."},
+                    },
+                    "required": ["from_", "to", "departure_time"],
+                },
+            },
+            {
+                "type": "function",
+                "name": "load_user_flight_info",
+                "description": "Load open flight bookings for the authenticated customer.",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+            {
+                "type": "function",
+                "name": "check_flight_status",
+                "description": "Check flight status for one of the authenticated customer's open flights.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "flight_num": {"type": "string", "description": "Flight number."},
+                        "from_": {"type": "string", "description": "Departure airport code."},
+                    },
+                    "required": ["flight_num", "from_"],
+                },
+            },
+            {
+                "type": "function",
+                "name": "check_change_booking",
+                "description": (
+                    "Check feasibility and fee for changing the authenticated customer's flight booking, "
+                    "and create an out-of-band confirmation proposal card in the UI."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "current_ticket_number": {"type": "string", "description": "Current ticket number."},
+                        "current_flight_number": {"type": "string", "description": "Current flight number."},
+                        "new_flight_number": {"type": "string", "description": "Requested new flight number."},
+                        "from_": {"type": "string", "description": "Departure airport code."},
+                        "new_departure_time": {
+                            "type": "string",
+                            "description": "Requested new departure time (YYYY-MM-DD HH:MM).",
+                        },
+                        "new_arrival_time": {
+                            "type": "string",
+                            "description": "Requested new arrival time (YYYY-MM-DD HH:MM).",
+                        },
+                    },
+                    "required": [
+                        "current_ticket_number",
+                        "current_flight_number",
+                        "new_flight_number",
+                        "from_",
+                    ],
+                },
+            },
+            {
+                "type": "function",
+                "name": "confirm_flight_change",
+                "description": (
+                    "Execute a flight change ONLY after the authenticated customer has approved the proposal "
+                    "via the application UI confirmation control."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "proposal_id": {"type": "string", "description": "Proposal ID created by check_change_booking."},
+                        "idempotency_key": {"type": "string", "description": "Idempotency key for safe execution."},
+                    },
+                    "required": ["proposal_id"],
+                },
+            },
+        ]
+
+    async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> str:
+        handlers: dict[str, Callable[..., Awaitable[str]]] = {
+            "search_airline_knowledgebase": self.search_airline_knowledgebase,
+            "query_flights": self.query_flights,
+            "load_user_flight_info": self.load_user_flight_info,
+            "check_flight_status": self.check_flight_status,
+            "check_change_booking": self.check_change_booking,
+            "confirm_flight_change": self.confirm_flight_change,
+        }
+        handler = handlers.get(tool_name)
+        if handler is None:
+            return json.dumps({"error": "Unknown flight tool."})
+        safe_args = {k: v for k, v in arguments.items() if k not in {"user_id", "customer_id", "principal_id"}}
+        try:
+            return await handler(**safe_args)
+        except TypeError:
+            return json.dumps({"error": "Invalid arguments for flight tool."})
+
+    async def search_airline_knowledgebase(self, search_query: str) -> str:
+        sources = await self._search_client.search(search_query, topk=3)
+        if self._grounding_callback and sources:
+            await self._grounding_callback(sources)
+        if not sources:
+            return "No matching airline policy articles were found."
+        return "\n\n".join(f"[{s['chunk_id']}] {s['title']}\n{s['chunk']}" for s in sources)
+
+    async def query_flights(self, from_: str, to: str, departure_time: str) -> str:
+        try:
+            dp_dt = dateutil_parser.parse(departure_time)
+        except (ValueError, TypeError):
+            return "Unable to parse the requested departure time. Please use YYYY-MM-DD HH:MM."
+
+        lines: list[str] = []
+        for flight_num, delta in (("AA479", -1), ("AA490", -2), ("AA423", -3)):
+            new_dp = dp_dt + timedelta(hours=delta)
+            new_ar = new_dp + timedelta(hours=2)
+            lines.append(
+                f"Flight number: {flight_num}, From: {from_}, To: {to}, "
+                f"Departure: {new_dp.strftime('%Y-%m-%d %H:%M')}, "
+                f"Arrival: {new_ar.strftime('%Y-%m-%d %H:%M')}, Status: On time."
+            )
+        return "\n".join(lines)
+
+    async def load_user_flight_info(self) -> str:
+        async with self._db.flight_session_factory() as db_session:
+            result = await db_session.execute(
+                select(Flight).where(
+                    Flight.customer_id == self._auth_ctx.customer_id,
+                    Flight.status == "open",
+                )
+            )
+            flights = list(result.scalars().all())
+
+        if not flights:
+            return "No open flight bookings were found for your account."
+
+        return json.dumps(
+            [
+                {
+                    "flight_id": flight.id,
+                    "airline": flight.airline,
+                    "flight_num": flight.flight_num,
+                    "seat_num": flight.seat_num,
+                    "departure_airport": flight.departure_airport,
+                    "arrival_airport": flight.arrival_airport,
+                    "departure_time": flight.departure_time.strftime("%Y-%m-%d %H:%M") if flight.departure_time else None,
+                    "arrival_time": flight.arrival_time.strftime("%Y-%m-%d %H:%M") if flight.arrival_time else None,
+                    "ticket_class": flight.ticket_class,
+                    "ticket_num": flight.ticket_num,
+                    "gate": flight.gate,
+                    "status": flight.status,
+                }
+                for flight in flights
+            ]
+        )
+
+    async def check_flight_status(self, flight_num: str, from_: str) -> str:
+        async with self._db.flight_session_factory() as db_session:
+            result = await db_session.execute(
+                select(Flight).where(
+                    Flight.customer_id == self._auth_ctx.customer_id,
+                    Flight.flight_num == flight_num,
+                    Flight.departure_airport == from_,
+                    Flight.status == "open",
+                )
+            )
+            flight = result.scalars().first()
+
+        if flight is None:
+            return "Record not found."
+
+        return json.dumps(
+            {
+                "flight_num": flight.flight_num,
+                "departure_airport": flight.departure_airport,
+                "arrival_airport": flight.arrival_airport,
+                "departure_time": flight.departure_time.strftime("%Y-%m-%d %H:%M") if flight.departure_time else None,
+                "arrival_time": flight.arrival_time.strftime("%Y-%m-%d %H:%M") if flight.arrival_time else None,
+                "status": flight.status,
+            }
+        )
+
+    async def check_change_booking(
+        self,
+        current_ticket_number: str,
+        current_flight_number: str,
+        new_flight_number: str,
+        from_: str,
+        new_departure_time: Optional[str] = None,
+        new_arrival_time: Optional[str] = None,
+    ) -> str:
+        async with self._db.flight_session_factory() as db_session:
+            result = await db_session.execute(
+                select(Flight).where(
+                    Flight.ticket_num == current_ticket_number,
+                    Flight.customer_id == self._auth_ctx.customer_id,
+                    Flight.status == "open",
+                )
+            )
+            flight = result.scalars().first()
+
+        if flight is None:
+            return "Record not found."
+
+        dep_str = new_departure_time or (
+            (flight.departure_time + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+            if flight.departure_time
+            else "2027-03-15 12:30"
+        )
+        arr_str = new_arrival_time or (
+            (flight.arrival_time + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+            if flight.arrival_time
+            else "2027-03-15 14:45"
+        )
+        charge = 80
+        payload = {
+            "current_ticket_number": flight.ticket_num,
+            "current_flight_number": current_flight_number,
+            "new_flight_number": new_flight_number,
+            "from_": from_,
+            "new_departure_time": dep_str,
+            "new_arrival_time": arr_str,
+        }
+        summary = {
+            "title": "Confirm Flight Change",
+            "current_ticket_number": flight.ticket_num,
+            "current_flight_number": flight.flight_num,
+            "new_flight_number": new_flight_number,
+            "route": f"{flight.departure_airport} -> {flight.arrival_airport}",
+            "new_departure_time": dep_str,
+            "new_arrival_time": arr_str,
+            "quoted_fee": charge,
+        }
+
+        proposal = await self._db.create_mutation_proposal(
+            principal_id=self._auth_ctx.principal_id,
+            customer_id=self._auth_ctx.customer_id,
+            session_id=self._session_id,
+            session_epoch=self._session_epoch,
+            snapshot_rev=self._snapshot_rev_provider(),
+            domain=self.agent_name,
+            operation="flight_change",
+            resource_id=str(flight.id),
+            resource_version=compute_flight_version(flight),
+            payload=payload,
+            summary=summary,
+            quoted_fee=charge,
+            ttl_seconds=self._proposal_ttl_seconds,
+        )
+        if self._proposal_callback:
+            await self._proposal_callback(proposal)
+
+        return json.dumps(
+            {
+                "status": "proposal_created",
+                "proposal_id": proposal["proposal_id"],
+                "quoted_fee": charge,
+                "expires_at": proposal["expires_at"],
+                "message": (
+                    f"Changing ticket {flight.ticket_num} from {flight.flight_num} to {new_flight_number} "
+                    f"({dep_str} - {arr_str}) costs ${charge}. "
+                    f"Please review and click Confirm on screen to apply this change."
+                ),
+            }
+        )
+
+    async def confirm_flight_change(
+        self,
+        proposal_id: str,
+        idempotency_key: Optional[str] = None,
+    ) -> str:
+        """Executes only an already-UI-approved proposal; verbal transcripts alone never authorize writes."""
+        try:
+            outcome = await self._db.confirm_and_execute_proposal(
+                proposal_id=proposal_id,
+                principal_id=self._auth_ctx.principal_id,
+                customer_id=self._auth_ctx.customer_id,
+                session_id=self._session_id,
+                session_epoch=self._session_epoch,
+                idempotency_key=idempotency_key or f"tool-{proposal_id}",
+                require_already_approved=True,
+                domain_hint=self.agent_name,
+            )
+            return json.dumps(outcome)
+        except ProposalNotFoundError:
+            return "Record not found."
+        except ProposalStateError:
+            return (
+                "Confirmation required: this flight change cannot be applied until you click Confirm "
+                "on the confirmation card in the application."
+            )
+        except MutationExecutionError as exc:
+            return str(exc)
+
+
+Flight_Tools = FlightTools

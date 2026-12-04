@@ -1,11 +1,10 @@
-declare global {
-    interface Window {
-    __env?: {
-    VITE_BACKEND_WS_URL: string;
-    // add other runtime environment variables as needed.
-    };
-    }
-    }
-    
-    export {};
+export interface RuntimeConfig {
+    authMode: "entra" | "dev_local";
+    entraClientId: string;
+    entraTenantId: string;
+    entraScope: string;
+    apiBaseUrl: string;
+}
+
+export {};
     

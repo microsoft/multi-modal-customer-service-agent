@@ -10,44 +10,62 @@ param accountSku string = 'S0'
 @description('Name of the Foundry Hub')
 param foundryHubName string = 'foundryHub'
 
-@description('Name of the storage account used for the workspace.')
-param storageAccountName string = replace(foundryHubName, '-', '')
-
-@description('Resource ID of the Application Insights instance')
-param applicationInsightsResourceId string
-
 @description('Name of the Cognitive Services account')
 param cognitiveServicesAccountName string = foundryHubName
 
-@description('Name of the GPT-4o model deployment')
-param gpt4oDeploymentName string = 'gpt-4o'
+@description('Name of the GPT-Live voice model deployment')
+param gptLiveModelDeploymentName string = 'gpt-live-1'
 
-@description('Capacity for the GPT-4o model deployment')
-param gpt4oCapacity int = 1
+@description('Version of the GPT-Live voice model deployment')
+param gptLiveModelVersion string = '1'
+
+@description('SKU for the GPT-Live model deployment')
+param gptLiveSkuName string = 'GlobalStandard'
+
+@description('Capacity for the GPT-Live model deployment')
+param gptLiveCapacity int = 1
+
+@description('Name of the Responses API backend model deployment')
+param responsesModelDeploymentName string = 'gpt-4.1'
+
+@description('Version of the Responses API backend model deployment')
+param responsesModelVersion string = '2025-04-14'
+
+@description('SKU for the Responses model deployment')
+param responsesSkuName string = 'GlobalStandard'
+
+@description('Capacity for the Responses model deployment')
+param responsesCapacity int = 10
+
+@description('Name of the Microsoft Decision 1.1 deployment')
+param decisionModelDeploymentName string = 'Microsoft-Decision-1.1'
+
+@description('Version of the Microsoft Decision 1.1 deployment')
+param decisionModelVersion string = '1'
+
+@description('SKU for the Microsoft Decision 1.1 deployment')
+param decisionSkuName string = 'DataZoneStandard'
+
+@description('Capacity for the Microsoft Decision 1.1 deployment')
+param decisionCapacity int = 10
+
+@description('Deploy Microsoft-Decision-1 evaluation judge for azure-ai-evaluation SDK')
+param deployDecisionEvalModel bool = false
+
+@description('Name of the Microsoft Decision 1 evaluation deployment')
+param decisionEvalModelDeploymentName string = 'Microsoft-Decision-1'
 
 @description('Name of the embedding model deployment')
-param embeddingModelDeploymentName string = 'text-embedding-ada-002'
+param embeddingModelDeploymentName string = 'text-embedding-3-small'
 
-@description('Name of the GPT-4o mini deployment')
-param gpt4oMiniModelDeploymentName string = 'gpt-4o-mini'
+@description('Version of the embedding model deployment')
+param embeddingModelVersion string = '1'
 
-@description('Version for the GPT-4o mini model deployment')
-param gpt4oMiniModelVersion string = '2024-07-18'
+@description('SKU for the embedding model deployment')
+param embeddingSkuName string = 'Standard'
 
-@description('Name of the Realtime Model deployment')
-param realtimeModelDeploymentName string = 'gpt-4o-realtime-preview'
-
-@description('Version for the realtime model deployment')
-param realtimeModelVersion string = '2024-12-17'
-
-@description('SKU for the Realtime model deployment')
-param realTimeSkuName string = 'GlobalStandard'
-
-@description('SKU for the OpenAI model deployment')
-param openAiSkuName string = 'Standard'
-
-@description('Format for the OpenAI model deployment')
-param openAiModelFormat string = 'OpenAI'
+@description('Capacity for the embedding model deployment')
+param embeddingCapacity int = 10
 
 @description('Name of the AI Foundry Project')
 param aiFoundryProjectName string = '${foundryHubName}-project'
@@ -58,45 +76,10 @@ param aiFoundryProjectDisplayName string = 'Voice Agent Multi Modal Workshop'
 @description('Abbreviations to use for resource naming')
 param abbrs object
 
+var resourceToken = uniqueString(subscription().id, resourceGroup().id, cognitiveServicesAccountName)
 var keyVaultName = '${abbrs.keyVaultVaults}${resourceToken}-ai'
 
-//Create a dedicated container registry for AI services
-module containerRegistry 'br/public:avm/res/container-registry/registry:0.1.1' = {
-  name: 'ai-services-registry'
-  params: {
-    name: '${abbrs.containerRegistryRegistries}ai${resourceToken}'
-    location: location
-    tags: tags
-    acrAdminUserEnabled: true
-    publicNetworkAccess: 'Enabled'
-  }
-}
-
-resource storageAccount 'Microsoft.Storage/storageAccounts@2019-04-01' = {
-  name: storageAccountName
-  location: location
-  sku: {
-    name: 'Standard_LRS'
-  }
-  kind: 'StorageV2'
-  properties: {
-    encryption: {
-      services: {
-        blob: {
-          enabled: true
-        }
-        file: {
-          enabled: true
-        }
-      }
-      keySource: 'Microsoft.Storage'
-    }
-    supportsHttpsTrafficOnly: true
-  }
-  tags: tags
-}
-
-// Add Cognitive Services account of kind AIServices
+// Cognitive Services account of kind AIServices with Entra-only auth (disableLocalAuth: true)
 resource cognitiveServicesAccount 'Microsoft.CognitiveServices/accounts@2025-04-01-preview' = {
   name: cognitiveServicesAccountName
   location: location
@@ -109,6 +92,8 @@ resource cognitiveServicesAccount 'Microsoft.CognitiveServices/accounts@2025-04-
     type: 'SystemAssigned'
   }
   properties: {
+    customSubDomainName: cognitiveServicesAccountName
+    disableLocalAuth: true
     allowProjectManagement: true
     publicNetworkAccess: 'Enabled'
   }
@@ -128,43 +113,96 @@ resource aiProject 'Microsoft.CognitiveServices/accounts/projects@2025-04-01-pre
   tags: tags
 }
 
-var contentUnderstandingEndpoint = 'https://${cognitiveServicesAccountName}.services.ai.azure.com/'
-
-// Generate a unique token for resource naming
-var resourceToken = uniqueString(subscription().id, resourceGroup().id, cognitiveServicesAccountName)
-
-resource gpt4oMiniModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {
+// Sequential deployments to prevent ARM concurrency throttling on the account
+resource gptLiveModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {
   parent: cognitiveServicesAccount
-  name: gpt4oMiniModelDeploymentName
+  name: gptLiveModelDeploymentName
   sku: {
-    capacity: gpt4oCapacity
-    name: openAiSkuName
+    capacity: gptLiveCapacity
+    name: gptLiveSkuName
   }
   properties: {
     model: {
-      format: openAiModelFormat
-      name: gpt4oMiniModelDeploymentName
-      version: gpt4oMiniModelVersion
+      format: 'OpenAI'
+      name: gptLiveModelDeploymentName
+      version: gptLiveModelVersion
     }
   }
 }
 
-resource realtimeModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {
+resource responsesModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {
   parent: cognitiveServicesAccount
-  name: realtimeModelDeploymentName
+  name: responsesModelDeploymentName
   sku: {
-    capacity: gpt4oCapacity
-    name: realTimeSkuName
+    capacity: responsesCapacity
+    name: responsesSkuName
   }
   properties: {
     model: {
-      format: openAiModelFormat
-      name: realtimeModelDeploymentName
-      version: realtimeModelVersion
+      format: 'OpenAI'
+      name: responsesModelDeploymentName
+      version: responsesModelVersion
     }
   }
   dependsOn: [
-    gpt4oMiniModelDeployment
+    gptLiveModelDeployment
+  ]
+}
+
+resource decisionModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {
+  parent: cognitiveServicesAccount
+  name: decisionModelDeploymentName
+  sku: {
+    capacity: decisionCapacity
+    name: decisionSkuName
+  }
+  properties: {
+    model: {
+      format: 'Microsoft'
+      name: 'Microsoft-Decision-1.1'
+      version: decisionModelVersion
+    }
+  }
+  dependsOn: [
+    responsesModelDeployment
+  ]
+}
+
+resource embeddingModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {
+  parent: cognitiveServicesAccount
+  name: embeddingModelDeploymentName
+  sku: {
+    capacity: embeddingCapacity
+    name: embeddingSkuName
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: embeddingModelDeploymentName
+      version: embeddingModelVersion
+    }
+  }
+  dependsOn: [
+    decisionModelDeployment
+  ]
+}
+
+resource decisionEvalModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = if (deployDecisionEvalModel) {
+  parent: cognitiveServicesAccount
+  name: decisionEvalModelDeploymentName
+  sku: {
+    capacity: decisionCapacity
+    name: 'GlobalStandard'
+  }
+  properties: {
+    model: {
+      format: 'Microsoft'
+      name: 'Microsoft-Decision-1'
+      version: '1'
+    }
+  }
+  dependsOn: [
+    embeddingModelDeployment
   ]
 }
 
@@ -181,10 +219,10 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.6.1' = {
 output cognitiveServicesAccountName string = cognitiveServicesAccount.name
 output cognitiveServicesAccountId string = cognitiveServicesAccount.id
 output cognitiveServicesEndpoint string = cognitiveServicesAccount.properties.endpoint
-output contentUnderstandingEndpoint string = contentUnderstandingEndpoint
-output chatModelDeploymentName string = gpt4oDeploymentName
-output embeddingModelDeploymentName string = embeddingModelDeploymentName
-output gpt4oMiniModelDeploymentName string = gpt4oMiniModelDeploymentName
-output gpt4oMiniModelVersion string = gpt4oMiniModelVersion
-output realtimeModelDeploymentName string = realtimeModelDeploymentName
-output containerRegistryName string = containerRegistry.outputs.name
+output azureOpenAiEndpoint string = 'https://${cognitiveServicesAccount.name}.openai.azure.com'
+output azureFoundryEndpoint string = 'https://${cognitiveServicesAccount.name}.services.ai.azure.com'
+output gptLiveModelDeploymentName string = gptLiveModelDeployment.name
+output responsesModelDeploymentName string = responsesModelDeployment.name
+output decisionModelDeploymentName string = decisionModelDeployment.name
+output decisionEvalModelDeploymentName string = decisionEvalModelDeploymentName
+output embeddingModelDeploymentName string = embeddingModelDeployment.name

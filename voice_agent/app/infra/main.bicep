@@ -99,6 +99,27 @@ param principalType string = 'User'
 @description('Name of the resource group for the OpenAI resources')
 param openAiResourceGroupName string = ''
 
+@description('Entra ID tenant ID for backend JWT validation and optional EasyAuth')
+param entraTenantId string = ''
+
+@description('Entra ID audience / API client ID for backend JWT validation')
+param entraAudience string = ''
+
+@description('Entra ID SPA client ID for frontend authentication')
+param entraClientId string = ''
+
+@description('Entra ID API scope requested by frontend')
+param entraScope string = ''
+
+@description('Enable Azure Container Apps EasyAuth on frontend and trust forwarded EasyAuth headers on internal backend')
+param enableEasyAuth bool = false
+
+@description('Optional Azure Managed Redis endpoint host for production shared session state')
+param redisEndpoint string = ''
+
+@description('Deploy Microsoft-Decision-1 evaluation judge for azure-ai-evaluation SDK')
+param deployDecisionEvalModel bool = false
+
 // Add virtual network parameters
 @description('Name of the virtual network')
 param vnetName string = ''
@@ -195,17 +216,20 @@ module aiServices './core/ai/ai-services.bicep' = {
     location: location
     tags: tags
     foundryHubName: '${abbrs.machineLearningServicesWorkspaces}${resourceToken}'
-    applicationInsightsResourceId: monitoring.outputs.applicationInsightsId
     cognitiveServicesAccountName: '${abbrs.cognitiveServicesAccounts}${resourceToken}'
-    gpt4oDeploymentName: 'gpt-4o'
-    realtimeModelDeploymentName: 'gpt-4o-realtime-preview'
-    embeddingModelDeploymentName: 'text-embedding-ada-002'
-    gpt4oMiniModelDeploymentName: 'gpt-4o-mini'
+    gptLiveModelDeploymentName: 'gpt-live-1'
+    responsesModelDeploymentName: 'gpt-4.1'
+    decisionModelDeploymentName: 'Microsoft-Decision-1.1'
+    embeddingModelDeploymentName: 'text-embedding-3-small'
+    deployDecisionEvalModel: deployDecisionEvalModel
     aiFoundryProjectName: '${abbrs.machineLearningServicesWorkspaces}${resourceToken}-project'
     aiFoundryProjectDisplayName: 'Voice Agent Multi Modal Workshop'
     abbrs: abbrs
   }
 }
+
+var resolvedFrontendServiceName = !empty(frontendContainerAppName) ? frontendContainerAppName : '${abbrs.appContainerApps}-front-${resourceToken}'
+var resolvedFrontendOrigin = 'https://${resolvedFrontendServiceName}.${containerApps.outputs.defaultDomain}'
 
 // Deploy individual container apps
 module backendApp './app/backend.bicep' = {
@@ -224,12 +248,21 @@ module backendApp './app/backend.bicep' = {
       resourceId: identity.outputs.resourceId
       clientId: identity.outputs.clientId
     }
-    userAssignedRoleClientId: identity.outputs.clientId
     exists: backendExists
-    cognitiveServicesAccountName: aiServices.outputs.cognitiveServicesAccountName
-    openAi4oMiniDeploymentName: aiServices.outputs.gpt4oMiniModelDeploymentName
-    openAiRealtimeDeploymentName: aiServices.outputs.realtimeModelDeploymentName
-    otlpEndpoint: 'http://${aspireDashboardName}:${aspireDashboardAdditionalGrpcExposedPort}/' // send grpc with http as the transport
+    azureOpenAiEndpoint: aiServices.outputs.azureOpenAiEndpoint
+    azureFoundryEndpoint: aiServices.outputs.azureFoundryEndpoint
+    gptLiveDeploymentName: aiServices.outputs.gptLiveModelDeploymentName
+    responsesDeploymentName: aiServices.outputs.responsesModelDeploymentName
+    decisionDeploymentName: aiServices.outputs.decisionModelDeploymentName
+    embeddingDeploymentName: aiServices.outputs.embeddingModelDeploymentName
+    entraTenantId: entraTenantId
+    entraAudience: entraAudience
+    trustEasyAuthHeaders: enableEasyAuth
+    allowedOrigins: [
+      resolvedFrontendOrigin
+    ]
+    redisEndpoint: redisEndpoint
+    otlpEndpoint: 'http://${aspireDashboardName}:${aspireDashboardAdditionalGrpcExposedPort}/'
   }
 }
 
@@ -237,7 +270,7 @@ module frontendApp './app/frontend.bicep' = {
   name: 'frontend'
   scope: resourceGroup
   params: {
-    serviceName: !empty(frontendContainerAppName) ? frontendContainerAppName : '${abbrs.appContainerApps}-front-${resourceToken}'
+    serviceName: resolvedFrontendServiceName
     location: location
     tags: tags
     imageName: frontendImageName
@@ -250,11 +283,15 @@ module frontendApp './app/frontend.bicep' = {
       clientId: identity.outputs.clientId
     }
     exists: frontendExists
-    viteBackendWsUrl: backendApp.outputs.SERVICE_BACKEND_URI
+    backendInternalUrl: backendApp.outputs.SERVICE_BACKEND_URI
+    entraClientId: entraClientId
+    entraTenantId: entraTenantId
+    entraScope: entraScope
+    enableEasyAuth: enableEasyAuth
   }
 }
 
-// Deploy Aspire Dashboard
+// Deploy Aspire Dashboard with internal-only ingress and anonymous access disabled
 module aspireDashboard 'core/host/container-app-upsert.bicep' = {
   name: '${deployment().name}-dash'
   scope: resourceGroup
@@ -266,7 +303,7 @@ module aspireDashboard 'core/host/container-app-upsert.bicep' = {
     containerName: 'aspire-dashboard'
     imageName: aspireDashboardImageName
     ingressEnabled: true
-    external: true
+    external: false
     targetPort: aspireDashboardTargetPort
     additionalPorts: [
       {
@@ -289,13 +326,13 @@ module aspireDashboard 'core/host/container-app-upsert.bicep' = {
       }
       {
         name: 'DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS'
-        value: 'true'
+        value: 'false'
       }
     ]
   }
 }
 
-// Add an output for the Aspire Dashboard URL
+// Add an output for the Aspire Dashboard internal URI
 output ASPIRE_DASHBOARD_URI string = aspireDashboard.outputs.uri
 
 module storage 'core/storage/storage-account.bicep' = {
@@ -320,35 +357,44 @@ module storage 'core/storage/storage-account.bicep' = {
   }
 }
 
-// Assign storage blob data contributor to the user for local runs
-module storageRoleUser 'core/security/role.bicep' = {
+// Assign storage blob roles to the developer principal when provided
+module storageRoleUser 'core/security/role.bicep' = if (!empty(principalId)) {
   scope: storageResourceGroup
   name: 'storage-role-user'
   params: {
-    principalId: principalId 
-    roleDefinitionId: '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1' // built-in role definition id for storage blob data reader
+    principalId: principalId
+    roleDefinitionId: '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1' // Storage Blob Data Reader
     principalType: principalType
   }
 }
 
-// Assign storage blob data contributor to the identity
-module storageContribRoleUser 'core/security/role.bicep' = {
+module storageContribRoleUser 'core/security/role.bicep' = if (!empty(principalId)) {
   scope: storageResourceGroup
   name: 'storage-contribrole-user'
   params: {
     principalId: principalId
-    roleDefinitionId: 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+    roleDefinitionId: 'ba92f5b4-2d11-453d-a403-e96b0029c9fe' // Storage Blob Data Contributor
     principalType: principalType
   }
 }
 
-// SYSTEM IDENTITIES
+// SYSTEM IDENTITIES — resource-group-scoped least privilege (no subscription-wide roles)
 module azureOpenAiRoleApi 'core/security/role.bicep' = {
   scope: azureOpenAiResourceGroup
   name: 'openai-role-api'
   params: {
     principalId: identity.outputs.principalId
-    roleDefinitionId: '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
+    roleDefinitionId: '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd' // Cognitive Services OpenAI User
+    principalType: 'ServicePrincipal'
+  }
+}
+
+module foundryUserRoleApi 'core/security/role.bicep' = {
+  scope: azureOpenAiResourceGroup
+  name: 'foundry-user-role-api'
+  params: {
+    principalId: identity.outputs.principalId
+    roleDefinitionId: '53ca6127-db72-4b80-b1b0-d745d6d5456d' // Azure AI / Foundry User
     principalType: 'ServicePrincipal'
   }
 }
@@ -373,31 +419,25 @@ module storageContribRoleApi 'core/security/role.bicep' = {
   }
 }
 
-module dataScientistRole 'core/security/subscription-role.bicep' = {
-  name: 'data-scientist-role-${resourceToken}'
-  params: {
-    principalId: backendApp.outputs.SERVICE_BACKEND_PRINCIPAL_ID
-    roleDefinitionId: 'f6c7c914-8db3-469d-8ca1-694a8f32e121' // Azure ML Data Scientist
-    principalType: 'ServicePrincipal'
-  }
-}
-
 output APPLICATIONINSIGHTS_CONNECTION_STRING string = monitoring.outputs.applicationInsightsConnectionString
 output APPLICATIONINSIGHTS_NAME string = monitoring.outputs.applicationInsightsName
 output AZURE_CONTAINER_ENVIRONMENT_NAME string = containerApps.outputs.environmentName
 output AZURE_CONTAINER_REGISTRY_ENDPOINT string = containerApps.outputs.registryLoginServer
 output AZURE_CONTAINER_REGISTRY_NAME string = containerApps.outputs.registryName
-output AZURE_CONTAINER_REGISTRY_RESOURCE_GROUP string = containerApps.outputs.registryName
+output AZURE_CONTAINER_REGISTRY_RESOURCE_GROUP string = !empty(containerRegistryResourceGroupName) ? containerRegistryResourceGroupName : resourceGroup.name
 output AZURE_LOCATION string = location
 output AZURE_COGNITIVE_SERVICES_NAME string = aiServices.outputs.cognitiveServicesAccountName
 output AZURE_COGNITIVE_SERVICES_ID string = aiServices.outputs.cognitiveServicesAccountId
 output AZURE_COGNITIVE_SERVICES_ENDPOINT string = aiServices.outputs.cognitiveServicesEndpoint
-output AZURE_GPT4O_DEPLOYMENT_NAME string = aiServices.outputs.chatModelDeploymentName
+output AZURE_OPENAI_ENDPOINT string = aiServices.outputs.azureOpenAiEndpoint
+output AZURE_FOUNDRY_ENDPOINT string = aiServices.outputs.azureFoundryEndpoint
+output AZURE_OPENAI_GPT_LIVE_DEPLOYMENT string = aiServices.outputs.gptLiveModelDeploymentName
+output AZURE_OPENAI_RESPONSES_DEPLOYMENT string = aiServices.outputs.responsesModelDeploymentName
+output MICROSOFT_DECISION_DEPLOYMENT string = aiServices.outputs.decisionModelDeploymentName
 output AZURE_EMBEDDING_MODEL_DEPLOYMENT_NAME string = aiServices.outputs.embeddingModelDeploymentName
-output AZURE_GPT4O_MINI_MODEL_DEPLOYMENT_NAME string = aiServices.outputs.gpt4oMiniModelDeploymentName
-output AZURE_REALTIME_MODEL_DEPLOYMENT_NAME string = aiServices.outputs.realtimeModelDeploymentName
 output SERVICE_FRONTEND_IDENTITY_NAME string = frontendApp.outputs.SERVICE_FRONTEND_IDENTITY_NAME
 output SERVICE_FRONTEND_NAME string = frontendApp.outputs.SERVICE_FRONTEND_NAME
+output SERVICE_FRONTEND_URI string = frontendApp.outputs.SERVICE_FRONTEND_URI
 output SERVICE_BACKEND_IDENTITY_NAME string = backendApp.outputs.SERVICE_BACKEND_IDENTITY_NAME
 output SERVICE_BACKEND_NAME string = backendApp.outputs.SERVICE_BACKEND_NAME
 output ASPIRE_DASHBOARD_FQDN string = aspireDashboard.outputs.defaultDomain

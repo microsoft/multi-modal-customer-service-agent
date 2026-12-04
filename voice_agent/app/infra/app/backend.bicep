@@ -4,20 +4,41 @@ param location string = resourceGroup().location
 @description('Tags that will be applied to all resources')
 param tags object = {}
 
-@description('Cognitive Services account name')
-param cognitiveServicesAccountName string = ''
+@description('Explicit Azure OpenAI endpoint (https://<account>.openai.azure.com)')
+param azureOpenAiEndpoint string
 
-@description('API version for Cognitive Services operations')
-param cognitiveServicesApiVersion string = '2023-05-01'
+@description('Explicit Azure AI Foundry endpoint (https://<account>.services.ai.azure.com)')
+param azureFoundryEndpoint string
 
 @description('OpenAI API version')
-param openAiApiVersion string = '2024-10-01-preview'
+param openAiApiVersion string = '2025-04-01-preview'
 
-@description('OpenAI 4o mini deployment name')
-param openAi4oMiniDeploymentName string = ''
+@description('GPT-Live voice model deployment name')
+param gptLiveDeploymentName string = 'gpt-live-1'
 
-@description('OpenAI Realtime deployment name')
-param openAiRealtimeDeploymentName string = ''
+@description('Responses API domain worker deployment name')
+param responsesDeploymentName string = 'gpt-4.1'
+
+@description('Microsoft Decision 1.1 deployment name')
+param decisionDeploymentName string = 'Microsoft-Decision-1.1'
+
+@description('Embedding model deployment name')
+param embeddingDeploymentName string = 'text-embedding-3-small'
+
+@description('Entra ID tenant ID for JWT validation')
+param entraTenantId string = ''
+
+@description('Entra ID audience / application ID URI for JWT validation')
+param entraAudience string = ''
+
+@description('Trust Azure Container Apps EasyAuth headers forwarded by BFF')
+param trustEasyAuthHeaders bool = false
+
+@description('Allowed frontend origins for WebSocket and CORS validation')
+param allowedOrigins array = []
+
+@description('Optional Azure Managed Redis endpoint host (required for multi-replica production)')
+param redisEndpoint string = ''
 
 @description('The name of the Application Insights')
 param applicationInsightsName string
@@ -30,9 +51,6 @@ param containerRegistryName string
 
 @description('The name of the identity')
 param identityName string
-
-@description('The user-assigned role client id')
-param userAssignedRoleClientId string
 
 @description('The name of the image')
 param imageName string = ''
@@ -57,9 +75,8 @@ param userAssignedManagedIdentity managedIdentity
 @description('Name of the app')
 param serviceName string = 'backend'
 
-var azureOpenAiEndpoint = reference(resourceId('Microsoft.CognitiveServices/accounts', cognitiveServicesAccountName), cognitiveServicesApiVersion).endpoint
-
-// Deploy Backend Voice Agent Container App
+// Deploy Backend Voice Agent Container App with internal-only ingress (external: false)
+// and Managed Identity authentication (zero API keys / zero listKeys()).
 module backend '../core/host/container-app-upsert.bicep' = {
   name: 'backendContainerApp'
   params: {
@@ -68,42 +85,112 @@ module backend '../core/host/container-app-upsert.bicep' = {
     tags: union(tags, { 'azd-service-name': serviceName })
     identityName: identityName
     imageName: imageName
-    exists: exists    
+    exists: exists
+    external: false
+    stickySessionAffinity: true
+    allowedOrigins: allowedOrigins
     containerAppsEnvironmentName: containerAppsEnvironmentName
     containerRegistryName: containerRegistryName
-    secrets: {
-      'azure-managed-identity-client-id':  userAssignedManagedIdentity.clientId
-      'user-assigned-role-client-id': userAssignedRoleClientId
-      'azure-openai-key': listKeys(resourceId('Microsoft.CognitiveServices/accounts', cognitiveServicesAccountName), cognitiveServicesApiVersion).key1
-    }
+    probes: [
+      {
+        type: 'Liveness'
+        httpGet: {
+          path: '/health'
+          port: containerPort
+        }
+        initialDelaySeconds: 10
+        periodSeconds: 30
+      }
+      {
+        type: 'Readiness'
+        httpGet: {
+          path: '/readyz'
+          port: containerPort
+        }
+        initialDelaySeconds: 5
+        periodSeconds: 15
+      }
+    ]
     env: [
       {
+        name: 'ENVIRONMENT'
+        value: 'production'
+      }
+      {
+        name: 'AUTH_MODE'
+        value: 'entra'
+      }
+      {
+        name: 'TRUST_EASY_AUTH_HEADERS'
+        value: trustEasyAuthHeaders ? 'true' : 'false'
+      }
+      {
+        name: 'ENTRA_TENANT_ID'
+        value: entraTenantId
+      }
+      {
+        name: 'ENTRA_AUDIENCE'
+        value: entraAudience
+      }
+      {
+        name: 'ALLOWED_ORIGINS'
+        value: join(allowedOrigins, ',')
+      }
+      {
+        name: 'REQUIRE_SHARED_STATE'
+        value: 'true'
+      }
+      {
+        name: 'AZURE_REDIS_ENDPOINT'
+        value: redisEndpoint
+      }
+      {
+        name: 'REDIS_SSL'
+        value: 'true'
+      }
+      {
+        name: 'REDIS_USE_ENTRA'
+        value: 'true'
+      }
+      {
         name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID'
-        value: 'azure-managed-identity-client-id'
+        value: userAssignedManagedIdentity.clientId
+      }
+      {
+        name: 'AZURE_CLIENT_ID'
+        value: userAssignedManagedIdentity.clientId
       }
       {
         name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
         value: !empty(applicationInsightsName) ? applicationInsights.properties.ConnectionString : ''
       }
-      { 
+      {
         name: 'AZURE_OPENAI_ENDPOINT'
         value: azureOpenAiEndpoint
-      }      
-      { 
+      }
+      {
+        name: 'AZURE_FOUNDRY_ENDPOINT'
+        value: azureFoundryEndpoint
+      }
+      {
         name: 'AZURE_OPENAI_API_VERSION'
         value: openAiApiVersion
       }
-      { 
-        name: 'AZURE_OPENAI_API_KEY' 
-        secretRef: 'azure-openai-key' 
+      {
+        name: 'AZURE_OPENAI_GPT_LIVE_DEPLOYMENT'
+        value: gptLiveDeploymentName
       }
-      { 
-        name: 'AZURE_OPENAI_4O_MINI_DEPLOYMENT'
-        value: openAi4oMiniDeploymentName
+      {
+        name: 'AZURE_OPENAI_RESPONSES_DEPLOYMENT'
+        value: responsesDeploymentName
       }
-      { 
-        name: 'AZURE_OPENAI_REALTIME_DEPLOYMENT_NAME'
-        value: openAiRealtimeDeploymentName 
+      {
+        name: 'MICROSOFT_DECISION_DEPLOYMENT'
+        value: decisionDeploymentName
+      }
+      {
+        name: 'AZURE_OPENAI_EMB_DEPLOYMENT'
+        value: embeddingDeploymentName
       }
       {
         name: 'ASPIRE_DASHBOARD_ENDPOINT'

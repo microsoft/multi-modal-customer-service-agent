@@ -8,12 +8,6 @@
       "location": {
         "value": "${AZURE_LOCATION}"
       },
-      "tags": {
-        "value": "${AZURE_TAGS}"
-      },
-      "azureOpenaiApiVersion": {
-        "value": "${AZURE_OPENAI_API_VERSION=2023-05-15}"
-      },
       "frontendExists": {
         "value": "${FRONTEND_RESOURCE_EXISTS=false}"
       },
@@ -26,14 +20,29 @@
       "principalType": {
         "value": "${AZURE_PRINCIPAL_TYPE=User}"
       },
-      "resourceGroupName": {
-        "value": "${AZURE_RESOURCE_GROUP}"
-      },
       "storageAccountName": {
         "value": "${AZURE_STORAGE_ACCOUNT}"
       },
       "storageResourceGroupName": {
         "value": "${AZURE_STORAGE_RESOURCE_GROUP}"
+      },
+      "entraTenantId": {
+        "value": "${ENTRA_TENANT_ID}"
+      },
+      "entraAudience": {
+        "value": "${ENTRA_AUDIENCE}"
+      },
+      "entraClientId": {
+        "value": "${ENTRA_CLIENT_ID}"
+      },
+      "entraScope": {
+        "value": "${ENTRA_SCOPE}"
+      },
+      "enableEasyAuth": {
+        "value": "${ENABLE_EASY_AUTH=false}"
+      },
+      "redisEndpoint": {
+        "value": "${AZURE_REDIS_ENDPOINT}"
       }
     }
 }

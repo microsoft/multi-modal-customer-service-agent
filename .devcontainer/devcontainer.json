@@ -8,7 +8,7 @@
         "ghcr.io/devcontainers/features/azure-cli:1": {},
         "ghcr.io/azure/azure-dev/azd:latest": {},
         "ghcr.io/devcontainers/features/node:1": {
-            "version": "20"
+            "version": "22"
         }
     },
     // Configure tool-specific properties.
@@ -26,6 +26,7 @@
     },
     // Use 'forwardPorts' to make a list of ports inside the container available locally.
     "forwardPorts": [
+        5173,
         8765
     ]
 }
