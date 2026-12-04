@@ -64,21 +64,37 @@ export function useGptLiveWebRTC({ accessToken, apiBaseUrl = "" }: UseGptLiveOpt
     const controlWsRef = useRef<WebSocket | null>(null);
     const sessionIdRef = useRef<string | null>(null);
 
-    const appendTranscript = useCallback((role: TranscriptMessage["role"], text: string) => {
-        const trimmed = text.trim();
-        if (!trimmed) {
-            return;
-        }
-        setTranscripts(prev => [
-            ...prev,
-            {
-                id: makeId(),
-                role,
-                text: trimmed,
-                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-            },
-        ]);
-    }, []);
+    const appendTranscript = useCallback(
+        (role: TranscriptMessage["role"], text: string, isDelta = false) => {
+            if (!text || !text.trim()) {
+                return;
+            }
+            const nowLabel = new Date().toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+            });
+            setTranscripts(prev => {
+                if (isDelta && prev.length > 0 && prev[prev.length - 1].role === role) {
+                    const last = prev[prev.length - 1];
+                    const hasEdgeSpace = /\s$/.test(last.text) || /^\s/.test(text);
+                    const isPunct = /^[.,!?;:'")]/.test(text);
+                    const merged = `${last.text}${hasEdgeSpace || isPunct ? "" : " "}${text}`;
+                    return [...prev.slice(0, -1), { ...last, text: merged, timestamp: nowLabel }];
+                }
+                return [
+                    ...prev,
+                    {
+                        id: makeId(),
+                        role,
+                        text: text.trim(),
+                        timestamp: nowLabel,
+                    },
+                ];
+            });
+        },
+        []
+    );
 
     const teardownLocalMedia = useCallback(() => {
         if (controlWsRef.current) {
@@ -123,13 +139,13 @@ export function useGptLiveWebRTC({ accessToken, apiBaseUrl = "" }: UseGptLiveOpt
                     }
                     break;
                 case "transcript.user":
-                    appendTranscript("user", String(evt.text || ""));
+                    appendTranscript("user", String(evt.text || ""), Boolean(evt.is_delta ?? true));
                     break;
                 case "transcript.assistant":
-                    appendTranscript("assistant", String(evt.text || ""));
+                    appendTranscript("assistant", String(evt.text || ""), Boolean(evt.is_delta ?? true));
                     break;
                 case "assistant.commentary":
-                    appendTranscript("assistant", String(evt.text || ""));
+                    appendTranscript("assistant", String(evt.text || ""), false);
                     break;
                 case "domain.changed":
                     if (evt.active_domain) {

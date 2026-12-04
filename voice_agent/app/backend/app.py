@@ -23,7 +23,7 @@ from gpt_live_client import GptLiveClient, GptLiveProtocolError, SessionLifecycl
 from image_validator import ImageValidationError, decode_base64_image
 from orchestrator import LiveSessionOrchestrator
 from rtmt import RTMiddleTier
-from seed_demo_data import seed_demo_data
+from seed_demo_data import apply_bootstrap_entitlements, seed_demo_data
 from session_store import (
     SessionConcurrencyLimitError,
     SessionCorruptError,
@@ -169,6 +169,9 @@ def create_app(
         if cfg.auth_mode == "dev_local":
             await seed_demo_data(db_mgr)
             logger.info("Local dev mode active: seeded isolated demo personas (alice, bob).")
+        if cfg.bootstrap_entitlements_json:
+            count = await apply_bootstrap_entitlements(db_mgr, cfg.bootstrap_entitlements_json)
+            logger.info("Applied %d configured principal entitlement(s).", count)
         if start_reconciler:
             reconciler.start()
 
@@ -263,9 +266,11 @@ def create_app(
     async def create_live_webrtc_session(request: web.Request) -> web.Response:
         auth_ctx = await auth.authenticate_request(request)
         body = await _read_json_body(request, cfg.max_json_body_bytes)
-        sdp_offer = str(body.get("sdp") or "").strip()
-        if not sdp_offer:
+        raw_sdp = str(body.get("sdp") or "")
+        if not raw_sdp.strip():
             return _json_error(400, "missing_sdp", "WebRTC SDP offer is required.")
+        # RFC 4566 SDP requires trailing CRLF; preserve line endings cleanly
+        sdp_offer = raw_sdp if raw_sdp.endswith("\r\n") else raw_sdp.rstrip("\r\n") + "\r\n"
         voice = body.get("voice")
         result = await orchestrator.create_webrtc_session(
             auth_ctx,

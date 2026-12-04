@@ -15,7 +15,7 @@ param logAnalyticsWorkspaceName string
 @description('infrastructure subnet id')
 param infrastructureSubnetId string
 
-resource containerAppsEnvironment 'Microsoft.App/managedEnvironments@2023-05-01' = {
+resource containerAppsEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: name
   location: location
   tags: tags
@@ -32,8 +32,13 @@ resource containerAppsEnvironment 'Microsoft.App/managedEnvironments@2023-05-01'
       infrastructureSubnetId: infrastructureSubnetId
       internal: false
     } : null
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
   }
-  
 }
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' existing = {

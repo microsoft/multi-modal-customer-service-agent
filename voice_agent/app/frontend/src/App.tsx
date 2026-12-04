@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useState } from "react";
+import { ChangeEvent, useEffect, useRef, useState } from "react";
 import {
     AlertTriangle,
     CheckCircle2,
@@ -19,7 +19,7 @@ import GroundingFileView from "@/components/ui/grounding-file-view";
 import StatusMessage from "@/components/ui/status-message";
 import type { RuntimeConfig } from "@/env";
 import { useGptLiveWebRTC } from "@/hooks/useGptLiveWebRTC";
-import { fetchAuthProfile, requestDevLocalToken } from "@/lib/auth";
+import { fetchAuthProfile, requestDevLocalToken, signInWithEntra } from "@/lib/auth";
 import { loadRuntimeConfig } from "@/lib/config";
 import type { AuthProfile, GroundingFile } from "@/types";
 import logo from "./assets/logo.svg";
@@ -99,6 +99,13 @@ function App() {
 
     const isConnected = status === "connected";
     const isBusy = status === "connecting" || status === "closing";
+    const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        if (transcriptScrollRef.current) {
+            transcriptScrollRef.current.scrollTop = transcriptScrollRef.current.scrollHeight;
+        }
+    }, [transcripts]);
 
     const handleSwitchDevPersona = async (persona: "alice" | "bob") => {
         if (!runtimeConfig || runtimeConfig.authMode !== "dev_local") return;
@@ -114,6 +121,23 @@ function App() {
             setAuthProfile(profile);
         } catch (err) {
             setAuthError(err instanceof Error ? err.message : "Failed to switch persona.");
+        }
+    };
+
+    const handleSignInEntra = async () => {
+        if (!runtimeConfig) return;
+        setAuthError(null);
+        try {
+            const token = await signInWithEntra(runtimeConfig);
+            const profile = await fetchAuthProfile(token, runtimeConfig.apiBaseUrl);
+            if (!profile) {
+                setAuthError("Signed-in Microsoft Entra account is not mapped to a customer entitlement.");
+                return;
+            }
+            setAccessToken(token);
+            setAuthProfile(profile);
+        } catch (err) {
+            setAuthError(err instanceof Error ? err.message : "Microsoft Entra sign-in failed.");
         }
     };
 
@@ -221,22 +245,33 @@ function App() {
                     {runtimeConfig?.authMode === "entra" && !authProfile && (
                         <Card className="border-amber-200 bg-amber-50/70">
                             <CardHeader className="pb-3">
-                                <CardTitle className="text-base">Entra ID Sign-In Required</CardTitle>
+                                <CardTitle className="text-base">Microsoft Entra ID Sign-In Required</CardTitle>
                                 <CardDescription>
-                                    Authenticate through Container Apps EasyAuth or provide a verified Entra ID access token.
+                                    Sign in with Microsoft Entra ID to bind this session to your verified customer account.
                                 </CardDescription>
                             </CardHeader>
-                            <CardContent className="flex gap-2">
-                                <input
-                                    type="password"
-                                    value={manualBearer}
-                                    onChange={e => setManualBearer(e.target.value)}
-                                    placeholder="Paste Microsoft Entra ID Bearer token"
-                                    className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-                                />
-                                <Button onClick={handleApplyEntraToken} variant="default">
-                                    Verify Token
-                                </Button>
+                            <CardContent className="space-y-3">
+                                {runtimeConfig.entraClientId && runtimeConfig.entraTenantId && runtimeConfig.entraScope && (
+                                    <Button
+                                        onClick={handleSignInEntra}
+                                        className="w-full bg-indigo-600 text-white hover:bg-indigo-700"
+                                    >
+                                        <ShieldCheck className="mr-2 h-4 w-4" />
+                                        Sign in with Microsoft
+                                    </Button>
+                                )}
+                                <div className="flex gap-2">
+                                    <input
+                                        type="password"
+                                        value={manualBearer}
+                                        onChange={e => setManualBearer(e.target.value)}
+                                        placeholder="Or paste a verified Microsoft Entra ID Bearer token"
+                                        className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                                    />
+                                    <Button onClick={handleApplyEntraToken} variant="outline">
+                                        Verify Token
+                                    </Button>
+                                </div>
                             </CardContent>
                         </Card>
                     )}
@@ -322,7 +357,7 @@ function App() {
                                             onClick={stopSession}
                                             disabled={isBusy}
                                             className="h-12 w-52 bg-red-600 text-white hover:bg-red-700"
-                                            aria-label="Stop conversation"
+                                            aria-label="End conversation"
                                         >
                                             <PhoneOff className="mr-2 h-4 w-4" />
                                             End conversation
@@ -366,7 +401,7 @@ function App() {
                             </CardDescription>
                         </CardHeader>
                         <CardContent>
-                            <div className="max-h-96 space-y-3 overflow-y-auto pr-1">
+                            <div ref={transcriptScrollRef} className="max-h-96 space-y-3 overflow-y-auto pr-1">
                                 {transcripts.length === 0 ? (
                                     <p className="py-8 text-center text-sm text-slate-400">
                                         Start a conversation to see real-time speaker transcripts here.
@@ -539,7 +574,7 @@ function App() {
             </main>
 
             <footer className="border-t border-slate-200 bg-white py-3 text-center text-xs text-slate-500">
-                Built with Microsoft Foundry (`gpt-live-1` &amp; `Microsoft-Decision-1.1`), Azure OpenAI Responses API, and
+                Built with Microsoft Foundry (gpt-live-1 &amp; Microsoft-Decision-1.1), Azure OpenAI Responses API, and
                 Microsoft Entra ID
             </footer>
             <GroundingFileView groundingFile={selectedFile} onClosed={() => setSelectedFile(null)} />

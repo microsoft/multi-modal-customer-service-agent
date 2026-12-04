@@ -114,8 +114,20 @@ param entraScope string = ''
 @description('Enable Azure Container Apps EasyAuth on frontend and trust forwarded EasyAuth headers on internal backend')
 param enableEasyAuth bool = false
 
-@description('Optional Azure Managed Redis endpoint host for production shared session state')
+@description('Optional external Azure Managed Redis endpoint host; when empty and deployManagedRedis=true, one is provisioned automatically')
 param redisEndpoint string = ''
+
+@description('Location for Azure Managed Redis (defaults to primary location; override if regional SKU capacity differs)')
+param redisLocation string = ''
+
+@description('Redis TLS port (10000 for Azure Managed Redis)')
+param redisPort int = 10000
+
+@description('Provision an Azure Managed Redis (Balanced_B0, Entra-only) instance when redisEndpoint is empty')
+param deployManagedRedis bool = true
+
+@description('Optional JSON array of initial principal entitlements bootstrapped into principal_entitlements')
+param bootstrapEntitlements string = ''
 
 @description('Deploy Microsoft-Decision-1 evaluation judge for azure-ai-evaluation SDK')
 param deployDecisionEvalModel bool = false
@@ -219,7 +231,7 @@ module aiServices './core/ai/ai-services.bicep' = {
     cognitiveServicesAccountName: '${abbrs.cognitiveServicesAccounts}${resourceToken}'
     gptLiveModelDeploymentName: 'gpt-live-1'
     responsesModelDeploymentName: 'gpt-4.1'
-    decisionModelDeploymentName: 'Microsoft-Decision-1.1'
+    decisionModelDeploymentName: 'decision-1-1'
     embeddingModelDeploymentName: 'text-embedding-3-small'
     deployDecisionEvalModel: deployDecisionEvalModel
     aiFoundryProjectName: '${abbrs.machineLearningServicesWorkspaces}${resourceToken}-project'
@@ -227,6 +239,20 @@ module aiServices './core/ai/ai-services.bicep' = {
     abbrs: abbrs
   }
 }
+
+module managedRedis './core/cache/redis.bicep' = if (deployManagedRedis && empty(redisEndpoint)) {
+  name: 'managed-redis'
+  scope: resourceGroup
+  params: {
+    name: 'amr-${resourceToken}'
+    location: !empty(redisLocation) ? redisLocation : location
+    tags: tags
+    managedIdentityPrincipalId: identity.outputs.principalId
+  }
+}
+
+var effectiveRedisEndpoint = !empty(redisEndpoint) ? redisEndpoint : (deployManagedRedis ? managedRedis.outputs.hostName : '')
+var effectiveRedisPort = !empty(redisEndpoint) ? redisPort : (deployManagedRedis ? managedRedis.outputs.port : redisPort)
 
 var resolvedFrontendServiceName = !empty(frontendContainerAppName) ? frontendContainerAppName : '${abbrs.appContainerApps}-front-${resourceToken}'
 var resolvedFrontendOrigin = 'https://${resolvedFrontendServiceName}.${containerApps.outputs.defaultDomain}'
@@ -247,6 +273,7 @@ module backendApp './app/backend.bicep' = {
     userAssignedManagedIdentity: {
       resourceId: identity.outputs.resourceId
       clientId: identity.outputs.clientId
+      principalId: identity.outputs.principalId
     }
     exists: backendExists
     azureOpenAiEndpoint: aiServices.outputs.azureOpenAiEndpoint
@@ -261,7 +288,9 @@ module backendApp './app/backend.bicep' = {
     allowedOrigins: [
       resolvedFrontendOrigin
     ]
-    redisEndpoint: redisEndpoint
+    redisEndpoint: effectiveRedisEndpoint
+    redisPort: effectiveRedisPort
+    bootstrapEntitlements: bootstrapEntitlements
     otlpEndpoint: 'http://${aspireDashboardName}:${aspireDashboardAdditionalGrpcExposedPort}/'
   }
 }
@@ -435,6 +464,7 @@ output AZURE_OPENAI_GPT_LIVE_DEPLOYMENT string = aiServices.outputs.gptLiveModel
 output AZURE_OPENAI_RESPONSES_DEPLOYMENT string = aiServices.outputs.responsesModelDeploymentName
 output MICROSOFT_DECISION_DEPLOYMENT string = aiServices.outputs.decisionModelDeploymentName
 output AZURE_EMBEDDING_MODEL_DEPLOYMENT_NAME string = aiServices.outputs.embeddingModelDeploymentName
+output AZURE_REDIS_ENDPOINT string = effectiveRedisEndpoint
 output SERVICE_FRONTEND_IDENTITY_NAME string = frontendApp.outputs.SERVICE_FRONTEND_IDENTITY_NAME
 output SERVICE_FRONTEND_NAME string = frontendApp.outputs.SERVICE_FRONTEND_NAME
 output SERVICE_FRONTEND_URI string = frontendApp.outputs.SERVICE_FRONTEND_URI

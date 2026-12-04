@@ -33,8 +33,8 @@ from db import (
     ProposalStateError,
     Reservation,
 )
-from seed_demo_data import DEMO_PERSONAS, DEV_TENANT_ID, seed_demo_data
-from session_store import SessionCorruptError, SessionOwnershipError, SessionStore
+from seed_demo_data import DEMO_PERSONAS, DEV_TENANT_ID, apply_bootstrap_entitlements, seed_demo_data
+from session_store import EntraRedisCredentialProvider, SessionCorruptError, SessionOwnershipError, SessionStore
 
 
 async def _get_token(client: TestClient, persona: str) -> str:
@@ -637,3 +637,51 @@ def test_deprecated_acs_removed_and_no_unsafe_primitives() -> None:
         content = py_file.read_text(encoding="utf-8")
         assert "pickle.loads" not in content, f"Unsafe pickle.loads found in {py_file}"
         assert "allowSelfSignedHttps" not in content, f"TLS bypass found in {py_file}"
+
+
+async def test_entra_redis_credential_provider_extracts_oid_and_token() -> None:
+    class _FakeToken:
+        def __init__(self, token: str) -> None:
+            self.token = token
+
+    class _FakeCredential:
+        async def get_token(self, scope: str) -> _FakeToken:
+            assert scope == "https://redis.azure.com/.default"
+            signed = jwt.encode(
+                {"oid": "mi-oid-12345", "sub": "mi-oid-12345"},
+                "test-only-hmac-key-of-at-least-32-bytes",
+                algorithm="HS256",
+            )
+            return _FakeToken(signed)
+
+    provider = EntraRedisCredentialProvider(_FakeCredential())
+    username, password = await provider.get_credentials_async()
+    assert username == "mi-oid-12345"
+    assert len(password) > 20
+
+
+async def test_bootstrap_entitlements_binds_configured_principal_only(tmp_path: Path) -> None:
+    db_path = (tmp_path / "boot.db").resolve()
+    db = DatabaseManager(
+        flight_db_url=f"sqlite+aiosqlite:///{db_path.as_posix()}",
+        hotel_db_url=f"sqlite+aiosqlite:///{db_path.as_posix()}",
+    )
+    payload = json.dumps(
+        [
+            {
+                "tenant_id": "tid-prod-1",
+                "object_id": "oid-prod-1",
+                "customer_id": "12345",
+                "display_name": "Live Operator",
+                "role": "customer",
+            }
+        ]
+    )
+    count = await apply_bootstrap_entitlements(db, payload)
+    assert count == 1
+    ent = await db.resolve_entitlement("tid-prod-1", "oid-prod-1")
+    assert ent.customer_id == "12345"
+    async with db.flight_session_factory() as s:
+        flights = (await s.execute(select(Flight).where(Flight.customer_id == "12345", Flight.status == "open"))).scalars().all()
+        assert len(flights) == 1
+    await db.close()

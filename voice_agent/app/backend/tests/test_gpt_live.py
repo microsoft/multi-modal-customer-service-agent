@@ -85,11 +85,13 @@ async def test_webrtc_create_and_sideband_attach_without_session_start() -> None
     )
 
     res = await client.create_webrtc_session(
-        sdp_offer="v=0\r\ns=offer\r\n",
+        sdp_offer="v=0\r\ns=offer",
         instructions="Be concise and delegate account lookups.",
     )
     assert res.foundry_session_id == "sess_foundry_123"
     assert "s=answer" in res.sdp_answer
+    assert res.sdp_answer.endswith("\r\n")
+    assert captured_http["body"]["transport"]["sdp"].endswith("\r\n")
     assert captured_http["body"]["session"]["model"] == "gpt-live-1"
     assert captured_http["body"]["session"]["delegation"] == {"type": "client"}
     assert captured_http["body"]["transport"]["type"] == "webrtc"

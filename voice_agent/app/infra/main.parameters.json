@@ -43,6 +43,12 @@
       },
       "redisEndpoint": {
         "value": "${AZURE_REDIS_ENDPOINT}"
+      },
+      "redisLocation": {
+        "value": "${AZURE_REDIS_LOCATION}"
+      },
+      "bootstrapEntitlements": {
+        "value": "${BOOTSTRAP_ENTITLEMENTS}"
       }
     }
 }

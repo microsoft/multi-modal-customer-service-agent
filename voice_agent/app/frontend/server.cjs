@@ -27,8 +27,9 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-const apiProxy = createProxyMiddleware({
+const backendProxy = createProxyMiddleware({
   target: backendInternalUrl,
+  pathFilter: ["/api", "/realtime", "/readyz"],
   changeOrigin: true,
   ws: true,
   xfwd: true,
@@ -39,20 +40,8 @@ const apiProxy = createProxyMiddleware({
   },
 });
 
-const realtimeProxy = createProxyMiddleware({
-  target: backendInternalUrl,
-  changeOrigin: true,
-  ws: true,
-  xfwd: true,
-  logger: {
-    info: () => {},
-    warn: (msg) => console.warn("[bff-ws-proxy]", msg),
-    error: (msg) => console.error("[bff-ws-proxy]", msg),
-  },
-});
-
-app.use("/api", apiProxy);
-app.use("/realtime", realtimeProxy);
+// Mount at root with pathFilter so Express preserves /api/*, /realtime, and /readyz paths verbatim
+app.use(backendProxy);
 
 const distDir = path.join(__dirname, "dist");
 app.use(express.static(distDir, { index: false }));
@@ -63,10 +52,8 @@ app.get("*", (_req, res) => {
 
 const server = http.createServer(app);
 server.on("upgrade", (req, socket, head) => {
-  if (req.url && req.url.startsWith("/api/")) {
-    apiProxy.upgrade(req, socket, head);
-  } else if (req.url && req.url.startsWith("/realtime")) {
-    realtimeProxy.upgrade(req, socket, head);
+  if (req.url && (req.url.startsWith("/api/") || req.url.startsWith("/realtime"))) {
+    backendProxy.upgrade(req, socket, head);
   } else {
     socket.destroy();
   }

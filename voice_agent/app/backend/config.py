@@ -75,6 +75,7 @@ class Settings:
     entra_issuer: str = ""
     entra_jwks_url: str = ""
     trust_easy_auth_headers: bool = False
+    bootstrap_entitlements_json: str = ""
     dev_jwt_secret: str = field(default_factory=lambda: secrets.token_urlsafe(48))
     ws_ticket_ttl_seconds: int = 60
     allowed_origins: tuple[str, ...] = (
@@ -184,6 +185,7 @@ class Settings:
             entra_issuer=issuer,
             entra_jwks_url=jwks_url,
             trust_easy_auth_headers=_parse_bool(source.get("TRUST_EASY_AUTH_HEADERS"), default=False),
+            bootstrap_entitlements_json=(source.get("BOOTSTRAP_ENTITLEMENTS") or "").strip(),
             dev_jwt_secret=dev_secret,
             ws_ticket_ttl_seconds=_parse_int(source.get("WS_TICKET_TTL_SECONDS"), 60),
             allowed_origins=_parse_csv(

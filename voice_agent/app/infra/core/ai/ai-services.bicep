@@ -17,13 +17,13 @@ param cognitiveServicesAccountName string = foundryHubName
 param gptLiveModelDeploymentName string = 'gpt-live-1'
 
 @description('Version of the GPT-Live voice model deployment')
-param gptLiveModelVersion string = '1'
+param gptLiveModelVersion string = '2026-09-10'
 
 @description('SKU for the GPT-Live model deployment')
-param gptLiveSkuName string = 'GlobalStandard'
+param gptLiveSkuName string = 'DataZoneStandard'
 
 @description('Capacity for the GPT-Live model deployment')
-param gptLiveCapacity int = 1
+param gptLiveCapacity int = 5
 
 @description('Name of the Responses API backend model deployment')
 param responsesModelDeploymentName string = 'gpt-4.1'
@@ -35,10 +35,10 @@ param responsesModelVersion string = '2025-04-14'
 param responsesSkuName string = 'GlobalStandard'
 
 @description('Capacity for the Responses model deployment')
-param responsesCapacity int = 10
+param responsesCapacity int = 50
 
-@description('Name of the Microsoft Decision 1.1 deployment')
-param decisionModelDeploymentName string = 'Microsoft-Decision-1.1'
+@description('Deployment name for Microsoft-Decision-1.1 (ARM deployment names cannot contain the reserved word Microsoft)')
+param decisionModelDeploymentName string = 'decision-1-1'
 
 @description('Version of the Microsoft Decision 1.1 deployment')
 param decisionModelVersion string = '1'
@@ -47,13 +47,13 @@ param decisionModelVersion string = '1'
 param decisionSkuName string = 'DataZoneStandard'
 
 @description('Capacity for the Microsoft Decision 1.1 deployment')
-param decisionCapacity int = 10
+param decisionCapacity int = 50
 
 @description('Deploy Microsoft-Decision-1 evaluation judge for azure-ai-evaluation SDK')
 param deployDecisionEvalModel bool = false
 
-@description('Name of the Microsoft Decision 1 evaluation deployment')
-param decisionEvalModelDeploymentName string = 'Microsoft-Decision-1'
+@description('Deployment name for Microsoft-Decision-1 evaluation judge')
+param decisionEvalModelDeploymentName string = 'decision-1'
 
 @description('Name of the embedding model deployment')
 param embeddingModelDeploymentName string = 'text-embedding-3-small'
@@ -65,7 +65,7 @@ param embeddingModelVersion string = '1'
 param embeddingSkuName string = 'Standard'
 
 @description('Capacity for the embedding model deployment')
-param embeddingCapacity int = 10
+param embeddingCapacity int = 50
 
 @description('Name of the AI Foundry Project')
 param aiFoundryProjectName string = '${foundryHubName}-project'
@@ -128,6 +128,9 @@ resource gptLiveModelDeployment 'Microsoft.CognitiveServices/accounts/deployment
       version: gptLiveModelVersion
     }
   }
+  dependsOn: [
+    aiProject
+  ]
 }
 
 resource responsesModelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-04-01-preview' = {

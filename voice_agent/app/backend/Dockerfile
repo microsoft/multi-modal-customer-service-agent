@@ -1,18 +1,17 @@
-# Use Python 3.11 as the base image  
-FROM python:3.12
-  
-# Set the working directory  
-WORKDIR /app  
+FROM python:3.12-slim
 
-# Install Python dependencies  
-COPY requirements.txt .  
-RUN pip install --no-cache-dir -r requirements.txt  
-  
-# Copy backend source code  
-COPY . .  
-  
-# Expose the backend port  
-EXPOSE 8765  
-  
-# Run the backend application  
-CMD ["python", "app.py"]  
+WORKDIR /app
+
+RUN useradd --create-home --shell /bin/bash appuser
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+RUN chown -R appuser:appuser /app
+
+USER appuser
+
+EXPOSE 8765
+
+CMD ["python", "app.py"]
