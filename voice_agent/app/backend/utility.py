@@ -33,6 +33,17 @@ def load_agent_profiles(base_path: Optional[Path] = None) -> list[dict[str, Any]
     return profiles
 
 
+def build_domain_criteria(profiles: list[dict[str, Any]]) -> dict[str, str]:
+    """Build Microsoft-Decision-1.1 choice criteria dynamically from YAML agent profiles."""
+    criteria: dict[str, str] = {}
+    for profile in profiles:
+        name = str(profile.get("name") or "").strip()
+        desc = str(profile.get("domain_description") or "").strip().strip('"').strip("'")
+        if name and desc:
+            criteria[name] = desc
+    return criteria
+
+
 def build_safe_instructions(persona: str, auth_ctx: AuthContext) -> str:
     """Attach server-verified customer identity as structured context without str.format()."""
     base_persona = persona.replace("{customer_name}", "the authenticated customer").replace(

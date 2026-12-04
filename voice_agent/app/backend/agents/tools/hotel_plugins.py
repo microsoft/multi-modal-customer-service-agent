@@ -18,38 +18,11 @@ from db import (
     Reservation,
     compute_reservation_version,
 )
+from search import PolicySearchClient
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_HOTEL_POLICY_PATH = Path(__file__).resolve().parents[2] / "data" / "hotel_policy.json"
-
-
-class _LexicalFallbackSearch:
-    """Lightweight deterministic fallback search over local hotel policy JSON files."""
-
-    def __init__(self, policy_path: Path) -> None:
-        self._chunks: list[dict[str, Any]] = []
-        if policy_path.exists():
-            with open(policy_path, "r", encoding="utf-8") as fh:
-                self._chunks = json.load(fh)
-
-    async def search(self, query: str, topk: int = 3) -> list[dict[str, str]]:
-        terms = {t.lower() for t in query.split() if len(t) > 2}
-        scored: list[tuple[int, dict[str, Any]]] = []
-        for item in self._chunks:
-            haystack = f"{item.get('hotel', '')} {item.get('policy_name', '')} {item.get('policy_text', '')}".lower()
-            score = sum(1 for term in terms if term in haystack)
-            scored.append((score, item))
-        scored.sort(key=lambda pair: (pair[0], str(pair[1].get("id", ""))), reverse=True)
-        top_items = [item for _, item in scored[:topk]]
-        return [
-            {
-                "chunk_id": str(item.get("id", "")),
-                "title": f"{item.get('hotel', 'Hotel')} - {item.get('policy_name', 'Policy')}",
-                "chunk": str(item.get("policy_text", "")),
-            }
-            for item in top_items
-        ]
 
 
 class HotelTools:
@@ -77,7 +50,10 @@ class HotelTools:
         self._snapshot_rev_provider = snapshot_rev_provider or (lambda: 0)
         self._proposal_callback = proposal_callback
         self._grounding_callback = grounding_callback
-        self._search_client = search_client or _LexicalFallbackSearch(DEFAULT_HOTEL_POLICY_PATH)
+        self._search_client = search_client or PolicySearchClient(
+            DEFAULT_HOTEL_POLICY_PATH,
+            entity_field="hotel",
+        )
         self._proposal_ttl_seconds = proposal_ttl_seconds
 
     @staticmethod
