@@ -1,5 +1,6 @@
 // Same-origin BFF server: serves static React assets, /config.json, and reverse-proxies
 // /api/* and /realtime (HTTP + WebSocket) to the internal backend Container App.
+const fs = require("fs");
 const http = require("http");
 const express = require("express");
 const path = require("path");
@@ -44,10 +45,17 @@ const backendProxy = createProxyMiddleware({
 app.use(backendProxy);
 
 const distDir = path.join(__dirname, "dist");
+const indexHtmlPath = path.join(distDir, "index.html");
+const indexHtmlContent = fs.existsSync(indexHtmlPath)
+  ? fs.readFileSync(indexHtmlPath, "utf8")
+  : "<!doctype html><html><body>Frontend bundle not built.</body></html>";
+
 app.use(express.static(distDir, { index: false }));
 
+// Serve startup-cached SPA shell in memory (zero per-request filesystem reads)
 app.get("*", (_req, res) => {
-  res.sendFile(path.join(distDir, "index.html"));
+  res.setHeader("Cache-Control", "no-cache");
+  res.type("html").send(indexHtmlContent);
 });
 
 const server = http.createServer(app);

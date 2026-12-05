@@ -132,6 +132,12 @@ param bootstrapEntitlements string = ''
 @description('Deploy Microsoft-Decision-1 evaluation judge for azure-ai-evaluation SDK')
 param deployDecisionEvalModel bool = false
 
+@description('Name of the Responses API domain worker model deployment')
+param responsesModelDeploymentName string = 'gpt-6.2-sol'
+
+@description('Version of the Responses API domain worker model deployment')
+param responsesModelVersion string = '2026-11-17'
+
 // Add virtual network parameters
 @description('Name of the virtual network')
 param vnetName string = ''
@@ -230,7 +236,8 @@ module aiServices './core/ai/ai-services.bicep' = {
     foundryHubName: '${abbrs.machineLearningServicesWorkspaces}${resourceToken}'
     cognitiveServicesAccountName: '${abbrs.cognitiveServicesAccounts}${resourceToken}'
     gptLiveModelDeploymentName: 'gpt-live-1'
-    responsesModelDeploymentName: 'gpt-4.1'
+    responsesModelDeploymentName: responsesModelDeploymentName
+    responsesModelVersion: responsesModelVersion
     decisionModelDeploymentName: 'decision-1-1'
     embeddingModelDeploymentName: 'text-embedding-3-small'
     deployDecisionEvalModel: deployDecisionEvalModel

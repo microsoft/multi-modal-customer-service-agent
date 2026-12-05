@@ -26,10 +26,10 @@ param gptLiveSkuName string = 'DataZoneStandard'
 param gptLiveCapacity int = 5
 
 @description('Name of the Responses API backend model deployment')
-param responsesModelDeploymentName string = 'gpt-4.1'
+param responsesModelDeploymentName string = 'gpt-6.2-sol'
 
 @description('Version of the Responses API backend model deployment')
-param responsesModelVersion string = '2025-04-14'
+param responsesModelVersion string = '2026-11-17'
 
 @description('SKU for the Responses model deployment')
 param responsesSkuName string = 'GlobalStandard'

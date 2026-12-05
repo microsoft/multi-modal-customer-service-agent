@@ -2,10 +2,10 @@
 
 ## Prerequisites
 
-You need a **Microsoft Foundry / Azure AI Services** resource (`kind: AIServices`, `disableLocalAuth: true` recommended) with the following model deployments (all provisioned automatically by `voice_agent/app/infra/main.bicep` in regions such as `eastus2`):
+You need a **Microsoft Foundry / Azure AI Services** resource (`kind: AIServices`, `disableLocalAuth: true` recommended) with the following model deployments (all provisioned automatically by `voice_agent/app/infra/main.bicep` in supported regions such as `eastus`, `westus`, `westus3`, or `swedencentral`):
 
 1. **`gpt-live-1`** (`OpenAI`, version `2026-09-10`, `DataZoneStandard` or `GlobalStandard`) — full-duplex voice session transport.
-2. **`gpt-4.1`** (`OpenAI`, version `2025-04-14`, `GlobalStandard`) — Azure OpenAI Responses API domain workers.
+2. **`gpt-6.2-sol`** (`OpenAI`, version `2026-11-17`, `GlobalStandard` or `DataZoneStandard`; override `AZURE_RESPONSES_MODEL_NAME=gpt-6.1-sol` and `AZURE_RESPONSES_MODEL_VERSION=2026-09-29` if deploying in a region where `6.2` has not rolled out yet) — Azure OpenAI Responses API domain workers.
 3. **`Microsoft-Decision-1.1`** deployed as **`decision-1-1`** (`Microsoft`, version `1`, `DataZoneStandard` or `GlobalStandard`; ARM deployment names cannot contain the reserved word `"Microsoft"`) — fast single-pass domain routing, urgency scoring, policy gates, and multimodal image triage.
 4. **`text-embedding-3-small`** (`OpenAI`, version `1`, `Standard`) — policy knowledge base embeddings (optional offline generation via `scripts/generate_policy_embeddings.py`; deterministic BM25 lexical fallback works out of the box).
 5. *(Optional)* **`Microsoft-Decision-1`** deployed as **`decision-1`** (`Microsoft`, version `1`) — supported `type: "decision"` evaluation judge for `azure-ai-evaluation>=1.18.11`.
@@ -34,7 +34,7 @@ AZURE_OPENAI_API_VERSION=2025-04-01-preview
 AZURE_OPENAI_GPT_LIVE_DEPLOYMENT=gpt-live-1
 VOICE_NAME=ash
 GPT_LIVE_DELEGATION_MODE=client
-AZURE_OPENAI_RESPONSES_DEPLOYMENT=gpt-4.1
+AZURE_OPENAI_RESPONSES_DEPLOYMENT=gpt-6.2-sol
 MICROSOFT_DECISION_DEPLOYMENT=Microsoft-Decision-1.1
 DECISION_ROUTING_THRESHOLD=0.75
 AZURE_OPENAI_EMB_DEPLOYMENT=text-embedding-3-small

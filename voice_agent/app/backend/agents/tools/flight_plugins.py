@@ -366,8 +366,8 @@ class FlightTools:
                 "Confirmation required: this flight change cannot be applied until you click Confirm "
                 "on the confirmation card in the application."
             )
-        except MutationExecutionError as exc:
-            return str(exc)
+        except MutationExecutionError:
+            return "Unable to complete the requested booking change right now. Your existing booking was not modified."
 
 
 Flight_Tools = FlightTools

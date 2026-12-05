@@ -7,20 +7,35 @@ import re
 from typing import Any, Optional
 
 from opentelemetry import metrics, trace
-from opentelemetry._logs import set_logger_provider
 from opentelemetry.attributes import BoundedAttributes
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 
 try:
-    from opentelemetry.sdk._logs import LoggingHandler
+    from opentelemetry.logs import set_logger_provider
 except ImportError:  # pragma: no cover
-    LoggingHandler = None
+    from opentelemetry._logs import set_logger_provider  # type: ignore[no-redef]
 
 try:
-    from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter as ConsoleLogExporter
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 except ImportError:  # pragma: no cover
-    from opentelemetry.sdk._logs.export import ConsoleLogExporter
+    from opentelemetry.sdk._logs import LoggerProvider  # type: ignore[no-redef]
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor  # type: ignore[no-redef]
+
+try:
+    from opentelemetry.sdk.logs import LoggingHandler
+except ImportError:  # pragma: no cover
+    try:
+        from opentelemetry.sdk._logs import LoggingHandler  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover
+        LoggingHandler = None
+
+try:
+    from opentelemetry.sdk.logs.export import ConsoleLogRecordExporter as ConsoleLogExporter
+except ImportError:  # pragma: no cover
+    try:
+        from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter as ConsoleLogExporter  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover
+        from opentelemetry.sdk._logs.export import ConsoleLogExporter  # type: ignore[no-redef]
 
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import ConsoleMetricExporter, PeriodicExportingMetricReader

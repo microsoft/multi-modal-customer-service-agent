@@ -17,7 +17,7 @@ param openAiApiVersion string = '2025-04-01-preview'
 param gptLiveDeploymentName string = 'gpt-live-1'
 
 @description('Responses API domain worker deployment name')
-param responsesDeploymentName string = 'gpt-4.1'
+param responsesDeploymentName string = 'gpt-6.2-sol'
 
 @description('Microsoft Decision 1.1 deployment name')
 param decisionDeploymentName string = 'decision-1-1'
