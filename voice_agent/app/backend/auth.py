@@ -145,6 +145,15 @@ class AuthService:
                     issuers.append(item)
         return issuers
 
+    def _allowed_audiences(self) -> list[str]:
+        aud = self._settings.entra_audience.strip()
+        if not aud:
+            return []
+        if aud.startswith("api://"):
+            bare = aud[len("api://") :].strip("/")
+            return [aud, bare] if bare else [aud]
+        return [aud, f"api://{aud}"]
+
     async def _verify_entra_bearer(self, token: str) -> tuple[str, str]:
         if not self._settings.entra_jwks_url or not self._settings.entra_audience:
             raise AuthError(401, "auth_not_configured", "Entra ID authentication is not configured.")
@@ -164,7 +173,7 @@ class AuthService:
                 token,
                 signing_key,
                 algorithms=[alg],
-                audience=self._settings.entra_audience,
+                audience=self._allowed_audiences(),
                 issuer=self._allowed_issuers() or None,
                 options={"require": ["exp", "nbf", "iss", "aud"]},
             )

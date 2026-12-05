@@ -85,11 +85,13 @@ async def test_webrtc_create_and_sideband_attach_without_session_start() -> None
     )
 
     res = await client.create_webrtc_session(
-        sdp_offer="v=0\r\ns=offer\r\n",
+        sdp_offer="v=0\r\ns=offer",
         instructions="Be concise and delegate account lookups.",
     )
     assert res.foundry_session_id == "sess_foundry_123"
     assert "s=answer" in res.sdp_answer
+    assert res.sdp_answer.endswith("\r\n")
+    assert captured_http["body"]["transport"]["sdp"].endswith("\r\n")
     assert captured_http["body"]["session"]["model"] == "gpt-live-1"
     assert captured_http["body"]["session"]["delegation"] == {"type": "client"}
     assert captured_http["body"]["transport"]["type"] == "webrtc"
@@ -159,10 +161,10 @@ async def test_primary_ws_starts_streams_even_pcm16_and_tracks_cumulative_usage(
 
 async def test_optional_responses_delegation_helpers() -> None:
     ws = _FakeWebSocket()
-    await GptLiveClient.update_responses_delegation(ws, {"model": "gpt-4.1", "instructions": "Flight specialist"})
+    await GptLiveClient.update_responses_delegation(ws, {"model": "gpt-6.2-sol", "instructions": "Flight specialist"})
     assert ws.sent[0]["type"] == "session.update"
     assert ws.sent[0]["session"]["delegation"]["type"] == "responses"
-    assert ws.sent[0]["session"]["delegation"]["responses"]["model"] == "gpt-4.1"
+    assert ws.sent[0]["session"]["delegation"]["responses"]["model"] == "gpt-6.2-sol"
 
     await GptLiveClient.send_responses_tool_output(ws, "call_1", '{"ok":true}')
     assert ws.sent[1]["type"] == "response.item.create"

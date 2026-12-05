@@ -17,10 +17,10 @@ param openAiApiVersion string = '2025-04-01-preview'
 param gptLiveDeploymentName string = 'gpt-live-1'
 
 @description('Responses API domain worker deployment name')
-param responsesDeploymentName string = 'gpt-4.1'
+param responsesDeploymentName string = 'gpt-6.2-sol'
 
 @description('Microsoft Decision 1.1 deployment name')
-param decisionDeploymentName string = 'Microsoft-Decision-1.1'
+param decisionDeploymentName string = 'decision-1-1'
 
 @description('Embedding model deployment name')
 param embeddingDeploymentName string = 'text-embedding-3-small'
@@ -37,8 +37,14 @@ param trustEasyAuthHeaders bool = false
 @description('Allowed frontend origins for WebSocket and CORS validation')
 param allowedOrigins array = []
 
-@description('Optional Azure Managed Redis endpoint host (required for multi-replica production)')
+@description('Azure Managed Redis endpoint host (required for multi-replica production)')
 param redisEndpoint string = ''
+
+@description('Redis TLS port (10000 for Azure Managed Redis, 6380 for Azure Cache for Redis)')
+param redisPort int = 10000
+
+@description('Optional JSON array of initial (tenant_id, object_id, customer_id, display_name, role) entitlements')
+param bootstrapEntitlements string = ''
 
 @description('The name of the Application Insights')
 param applicationInsightsName string
@@ -67,6 +73,7 @@ param otlpEndpoint string
 type managedIdentity = {
   resourceId: string
   clientId: string
+  principalId: string
 }
 
 @description('Unique identifier for user-assigned managed identity.')
@@ -145,12 +152,24 @@ module backend '../core/host/container-app-upsert.bicep' = {
         value: redisEndpoint
       }
       {
+        name: 'REDIS_PORT'
+        value: string(redisPort)
+      }
+      {
         name: 'REDIS_SSL'
         value: 'true'
       }
       {
         name: 'REDIS_USE_ENTRA'
         value: 'true'
+      }
+      {
+        name: 'REDIS_USERNAME'
+        value: userAssignedManagedIdentity.principalId
+      }
+      {
+        name: 'BOOTSTRAP_ENTITLEMENTS'
+        value: bootstrapEntitlements
       }
       {
         name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID'

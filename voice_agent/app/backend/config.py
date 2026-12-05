@@ -8,8 +8,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
-from azure.identity import DefaultAzureCredential
-from azure.identity.aio import DefaultAzureCredential as AsyncDefaultAzureCredential
+from azure.core.credentials import TokenCredential
+from azure.core.credentials_async import AsyncTokenCredential
+from azure.identity import (
+    AzureCliCredential,
+    AzureDeveloperCliCredential,
+    ChainedTokenCredential,
+    EnvironmentCredential,
+    ManagedIdentityCredential,
+)
+from azure.identity.aio import (
+    AzureCliCredential as AsyncAzureCliCredential,
+    AzureDeveloperCliCredential as AsyncAzureDeveloperCliCredential,
+    ChainedTokenCredential as AsyncChainedTokenCredential,
+    EnvironmentCredential as AsyncEnvironmentCredential,
+    ManagedIdentityCredential as AsyncManagedIdentityCredential,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parent
 DATA_DIR = BACKEND_DIR / "data"
@@ -75,6 +89,7 @@ class Settings:
     entra_issuer: str = ""
     entra_jwks_url: str = ""
     trust_easy_auth_headers: bool = False
+    bootstrap_entitlements_json: str = ""
     dev_jwt_secret: str = field(default_factory=lambda: secrets.token_urlsafe(48))
     ws_ticket_ttl_seconds: int = 60
     allowed_origins: tuple[str, ...] = (
@@ -117,7 +132,7 @@ class Settings:
     gpt_live_deployment: str = "gpt-live-1"
     gpt_live_voice: str = "ash"
     gpt_live_delegation_mode: str = "client"
-    responses_deployment: str = "gpt-4.1"
+    responses_deployment: str = "gpt-6.2-sol"
     decision_deployment: str = "Microsoft-Decision-1.1"
     decision_routing_threshold: float = 0.75
     decision_eval_deployment: str = "Microsoft-Decision-1"
@@ -184,6 +199,7 @@ class Settings:
             entra_issuer=issuer,
             entra_jwks_url=jwks_url,
             trust_easy_auth_headers=_parse_bool(source.get("TRUST_EASY_AUTH_HEADERS"), default=False),
+            bootstrap_entitlements_json=(source.get("BOOTSTRAP_ENTITLEMENTS") or "").strip(),
             dev_jwt_secret=dev_secret,
             ws_ticket_ttl_seconds=_parse_int(source.get("WS_TICKET_TTL_SECONDS"), 60),
             allowed_origins=_parse_csv(
@@ -229,7 +245,7 @@ class Settings:
                 source.get("AZURE_OPENAI_RESPONSES_DEPLOYMENT")
                 or source.get("AZURE_OPENAI_CHAT_DEPLOYMENT")
                 or source.get("AZURE_OPENAI_4O_MINI_DEPLOYMENT")
-                or "gpt-4.1"
+                or "gpt-6.2-sol"
             ).strip(),
             decision_deployment=(source.get("MICROSOFT_DECISION_DEPLOYMENT") or "Microsoft-Decision-1.1").strip(),
             decision_routing_threshold=_parse_float(source.get("DECISION_ROUTING_THRESHOLD"), 0.75),
@@ -265,13 +281,25 @@ class Settings:
             raise ValueError("MAX_CONCURRENT_SESSIONS_PER_USER must be >= 1.")
 
 
-def build_sync_azure_credential(settings: Settings) -> DefaultAzureCredential:
+def build_sync_azure_credential(settings: Settings) -> TokenCredential:
     if settings.azure_managed_identity_client_id:
-        return DefaultAzureCredential(managed_identity_client_id=settings.azure_managed_identity_client_id)
-    return DefaultAzureCredential()
+        return ManagedIdentityCredential(client_id=settings.azure_managed_identity_client_id)
+    if settings.is_cloud_runtime:
+        return ManagedIdentityCredential()
+    return ChainedTokenCredential(
+        EnvironmentCredential(),
+        AzureCliCredential(),
+        AzureDeveloperCliCredential(),
+    )
 
 
-def build_async_azure_credential(settings: Settings) -> AsyncDefaultAzureCredential:
+def build_async_azure_credential(settings: Settings) -> AsyncTokenCredential:
     if settings.azure_managed_identity_client_id:
-        return AsyncDefaultAzureCredential(managed_identity_client_id=settings.azure_managed_identity_client_id)
-    return AsyncDefaultAzureCredential()
+        return AsyncManagedIdentityCredential(client_id=settings.azure_managed_identity_client_id)
+    if settings.is_cloud_runtime:
+        return AsyncManagedIdentityCredential()
+    return AsyncChainedTokenCredential(
+        AsyncEnvironmentCredential(),
+        AsyncAzureCliCredential(),
+        AsyncAzureDeveloperCliCredential(),
+    )

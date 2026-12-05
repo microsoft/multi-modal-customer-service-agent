@@ -136,9 +136,15 @@ class RTMiddleTier:
 
         try:
             await self.session_store.acquire_session_slot(auth_ctx.principal_id, session_record.session_id)
-        except SessionConcurrencyLimitError as exc:
+        except SessionConcurrencyLimitError:
+            logger.warning("Concurrency limit reached for principal %s", auth_ctx.principal_id)
             raise web.HTTPTooManyRequests(
-                text=json.dumps({"error": "concurrency_limit", "message": str(exc)}),
+                text=json.dumps(
+                    {
+                        "error": "concurrency_limit",
+                        "message": "Maximum concurrent active sessions reached for this user.",
+                    }
+                ),
                 content_type="application/json",
             )
 

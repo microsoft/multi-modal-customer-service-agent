@@ -2,13 +2,15 @@
 
 ## Prerequisites
 
-You need a **Microsoft Foundry / Azure AI Services** resource (`kind: AIServices`, `disableLocalAuth: true` recommended) with the following model deployments (all provisioned automatically by `voice_agent/app/infra/main.bicep`):
+You need a **Microsoft Foundry / Azure AI Services** resource (`kind: AIServices`, `disableLocalAuth: true` recommended) with the following model deployments (all provisioned automatically by `voice_agent/app/infra/main.bicep` in supported regions such as `eastus`, `westus`, `westus3`, or `swedencentral`):
 
-1. **`gpt-live-1`** (`OpenAI`, `GlobalStandard`) — full-duplex voice session transport.
-2. **`gpt-4.1`** (`OpenAI`, `GlobalStandard`) — Azure OpenAI Responses API domain workers.
-3. **`Microsoft-Decision-1.1`** (`Microsoft`, version `1`, `DataZoneStandard` or `GlobalStandard`) — fast single-pass domain routing, urgency scoring, policy gates, and multimodal image triage.
+1. **`gpt-live-1`** (`OpenAI`, version `2026-09-10`, `DataZoneStandard` or `GlobalStandard`) — full-duplex voice session transport.
+2. **`gpt-6.2-sol`** (`OpenAI`, version `2026-11-17`, `GlobalStandard` or `DataZoneStandard`; override `AZURE_RESPONSES_MODEL_NAME=gpt-6.1-sol` and `AZURE_RESPONSES_MODEL_VERSION=2026-09-29` if deploying in a region where `6.2` has not rolled out yet) — Azure OpenAI Responses API domain workers.
+3. **`Microsoft-Decision-1.1`** deployed as **`decision-1-1`** (`Microsoft`, version `1`, `DataZoneStandard` or `GlobalStandard`; ARM deployment names cannot contain the reserved word `"Microsoft"`) — fast single-pass domain routing, urgency scoring, policy gates, and multimodal image triage.
 4. **`text-embedding-3-small`** (`OpenAI`, version `1`, `Standard`) — policy knowledge base embeddings (optional offline generation via `scripts/generate_policy_embeddings.py`; deterministic BM25 lexical fallback works out of the box).
-5. *(Optional)* **`Microsoft-Decision-1`** (`Microsoft`, version `1`) — supported `type: "decision"` evaluation judge for `azure-ai-evaluation>=1.18.11`.
+5. *(Optional)* **`Microsoft-Decision-1`** deployed as **`decision-1`** (`Microsoft`, version `1`) — supported `type: "decision"` evaluation judge for `azure-ai-evaluation>=1.18.11`.
+
+`main.bicep` also provisions **Azure Managed Redis (`Balanced_B0`, TLS 1.2+, Entra ID auth with access keys disabled)** automatically (override `AZURE_REDIS_LOCATION` if your primary region has limited `Balanced_B0` capacity, e.g., `eastus` paired with `eastus2`).
 
 Grant your developer identity (or the deployed User-Assigned Managed Identity) **Cognitive Services OpenAI User** and **Foundry User** (`Azure AI User`) roles on the resource group.
 
@@ -32,7 +34,7 @@ AZURE_OPENAI_API_VERSION=2025-04-01-preview
 AZURE_OPENAI_GPT_LIVE_DEPLOYMENT=gpt-live-1
 VOICE_NAME=ash
 GPT_LIVE_DELEGATION_MODE=client
-AZURE_OPENAI_RESPONSES_DEPLOYMENT=gpt-4.1
+AZURE_OPENAI_RESPONSES_DEPLOYMENT=gpt-6.2-sol
 MICROSOFT_DECISION_DEPLOYMENT=Microsoft-Decision-1.1
 DECISION_ROUTING_THRESHOLD=0.75
 AZURE_OPENAI_EMB_DEPLOYMENT=text-embedding-3-small
@@ -104,16 +106,29 @@ az bicep build --file ../infra/main.bicep --stdout > /dev/null
 
 ## Deploy to Azure using `azd`
 
-1. Install [Azure Developer CLI (`azd`)](https://aka.ms/azd/install).
-2. Configure Entra ID parameters (`ENTRA_TENANT_ID`, `ENTRA_AUDIENCE`, `ENTRA_CLIENT_ID`, `ENTRA_SCOPE`, and `AZURE_REDIS_ENDPOINT`) in your `azd` environment (`azd env set ...`).
-3. Deploy:
+1. Install [Azure Developer CLI (`azd`)](https://aka.ms/azd/install) and ensure the `Microsoft.Cache` resource provider is registered (`az provider register -n Microsoft.Cache --wait`).
+2. Create an Entra ID SPA + API app registration exposing `api://<appId>/access_as_user` (`requestedAccessTokenVersion: 2`), then configure your `azd` environment:
 
 ```bash
 cd voice_agent/app
+azd env new rg-voice-agent-live
+azd env set AZURE_LOCATION eastus2
+azd env set AZURE_REDIS_LOCATION eastus          # optional if Balanced_B0 capacity differs in primary region
+azd env set ENTRA_TENANT_ID <your-tenant-id>
+azd env set ENTRA_AUDIENCE <your-app-client-id>
+azd env set ENTRA_CLIENT_ID <your-app-client-id>
+azd env set ENTRA_SCOPE api://<your-app-client-id>/access_as_user
+# Base64-encoded JSON array mapping your Entra (tenant_id, object_id) to a customer account
+azd env set BOOTSTRAP_ENTITLEMENTS <base64-json-array>
+```
+
+3. Deploy infrastructure and containers:
+
+```bash
 azd up
 ```
 
-4. *(Brownfield environments)* Run the post-deployment hardening audit script to confirm internal-only ingress, `disableLocalAuth: true`, and least-privilege RBAC:
+4. Register the deployed `SERVICE_FRONTEND_URI` as an SPA redirect URI on your Entra ID app registration, then verify hardening:
 
 ```pwsh
 pwsh ./infra/scripts/verify-hardening.ps1 -ResourceGroup <rg> -CognitiveAccountName <account>

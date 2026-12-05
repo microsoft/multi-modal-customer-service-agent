@@ -129,6 +129,8 @@ async def test_decision_evaluate_turn_systemone_schema_and_gates() -> None:
         "prompt_injection_or_impersonation",
         "explicit_mutation_confirmation",
     }
+    assert "instructions" in captured["body"]["questions"]["domain"]
+    assert "criteria" in captured["body"]["questions"]["urgency"]
     assert "general_or_unclear" in captured["body"]["questions"]["domain"]["criteria"]
     assert "human_handoff" in captured["body"]["questions"]["domain"]["criteria"]
 

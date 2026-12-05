@@ -197,6 +197,7 @@ class GptLiveClient:
         headers = await self._auth_headers()
         headers["Content-Type"] = "application/json"
 
+        normalized_offer = sdp_offer if sdp_offer.endswith("\r\n") else sdp_offer.rstrip("\r\n") + "\r\n"
         payload = {
             "session": self.build_session_config(
                 instructions=instructions,
@@ -206,7 +207,7 @@ class GptLiveClient:
             ),
             "transport": {
                 "type": "webrtc",
-                "sdp": sdp_offer,
+                "sdp": normalized_offer,
             },
         }
 
@@ -214,15 +215,21 @@ class GptLiveClient:
             span.set_attribute("gpt_live.model", self._deployment)
             resp = await self._http_client.post(url, json=payload, headers=headers)
             if resp.status_code >= 400:
+                logger.warning(
+                    "GPT-Live WebRTC create returned HTTP %s: %s",
+                    resp.status_code,
+                    scrub_pii(resp.text[:500]),
+                )
                 raise GptLiveProtocolError(f"GPT-Live WebRTC session creation failed (HTTP {resp.status_code}).")
             data = resp.json()
 
         session_obj = data.get("session") or {}
         transport_obj = data.get("transport") or {}
         foundry_session_id = str(session_obj.get("id") or data.get("id") or "").strip()
-        sdp_answer = str(transport_obj.get("sdp") or data.get("sdp") or "").strip()
-        if not foundry_session_id or not sdp_answer:
+        raw_answer = str(transport_obj.get("sdp") or data.get("sdp") or "")
+        if not foundry_session_id or not raw_answer.strip():
             raise GptLiveProtocolError("GPT-Live response missing session.id or transport.sdp answer.")
+        sdp_answer = raw_answer if raw_answer.endswith("\r\n") else raw_answer.rstrip("\r\n") + "\r\n"
         return WebRtcSessionResult(
             foundry_session_id=foundry_session_id,
             sdp_answer=sdp_answer,

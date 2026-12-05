@@ -43,6 +43,18 @@
       },
       "redisEndpoint": {
         "value": "${AZURE_REDIS_ENDPOINT}"
+      },
+      "redisLocation": {
+        "value": "${AZURE_REDIS_LOCATION}"
+      },
+      "bootstrapEntitlements": {
+        "value": "${BOOTSTRAP_ENTITLEMENTS}"
+      },
+      "responsesModelDeploymentName": {
+        "value": "${AZURE_RESPONSES_MODEL_NAME=gpt-6.2-sol}"
+      },
+      "responsesModelVersion": {
+        "value": "${AZURE_RESPONSES_MODEL_VERSION=2026-11-17}"
       }
     }
 }

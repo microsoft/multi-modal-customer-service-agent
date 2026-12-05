@@ -1,5 +1,6 @@
 // Same-origin BFF server: serves static React assets, /config.json, and reverse-proxies
 // /api/* and /realtime (HTTP + WebSocket) to the internal backend Container App.
+const fs = require("fs");
 const http = require("http");
 const express = require("express");
 const path = require("path");
@@ -27,8 +28,9 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-const apiProxy = createProxyMiddleware({
+const backendProxy = createProxyMiddleware({
   target: backendInternalUrl,
+  pathFilter: ["/api", "/realtime", "/readyz"],
   changeOrigin: true,
   ws: true,
   xfwd: true,
@@ -39,34 +41,27 @@ const apiProxy = createProxyMiddleware({
   },
 });
 
-const realtimeProxy = createProxyMiddleware({
-  target: backendInternalUrl,
-  changeOrigin: true,
-  ws: true,
-  xfwd: true,
-  logger: {
-    info: () => {},
-    warn: (msg) => console.warn("[bff-ws-proxy]", msg),
-    error: (msg) => console.error("[bff-ws-proxy]", msg),
-  },
-});
-
-app.use("/api", apiProxy);
-app.use("/realtime", realtimeProxy);
+// Mount at root with pathFilter so Express preserves /api/*, /realtime, and /readyz paths verbatim
+app.use(backendProxy);
 
 const distDir = path.join(__dirname, "dist");
+const indexHtmlPath = path.join(distDir, "index.html");
+const indexHtmlContent = fs.existsSync(indexHtmlPath)
+  ? fs.readFileSync(indexHtmlPath, "utf8")
+  : "<!doctype html><html><body>Frontend bundle not built.</body></html>";
+
 app.use(express.static(distDir, { index: false }));
 
+// Serve startup-cached SPA shell in memory (zero per-request filesystem reads)
 app.get("*", (_req, res) => {
-  res.sendFile(path.join(distDir, "index.html"));
+  res.setHeader("Cache-Control", "no-cache");
+  res.type("html").send(indexHtmlContent);
 });
 
 const server = http.createServer(app);
 server.on("upgrade", (req, socket, head) => {
-  if (req.url && req.url.startsWith("/api/")) {
-    apiProxy.upgrade(req, socket, head);
-  } else if (req.url && req.url.startsWith("/realtime")) {
-    realtimeProxy.upgrade(req, socket, head);
+  if (req.url && (req.url.startsWith("/api/") || req.url.startsWith("/realtime"))) {
+    backendProxy.upgrade(req, socket, head);
   } else {
     socket.destroy();
   }

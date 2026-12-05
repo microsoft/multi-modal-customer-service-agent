@@ -23,7 +23,7 @@ from gpt_live_client import GptLiveClient, GptLiveProtocolError, SessionLifecycl
 from image_validator import ImageValidationError, decode_base64_image
 from orchestrator import LiveSessionOrchestrator
 from rtmt import RTMiddleTier
-from seed_demo_data import seed_demo_data
+from seed_demo_data import apply_bootstrap_entitlements, seed_demo_data
 from session_store import (
     SessionConcurrencyLimitError,
     SessionCorruptError,
@@ -80,20 +80,32 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
         return _json_error(exc.status, exc.code, exc.message)
     except SessionOwnershipError:
         return _json_error(403, "forbidden", "You do not have access to this session.")
-    except SessionConcurrencyLimitError as exc:
-        return _json_error(429, "concurrency_limit", str(exc))
+    except SessionConcurrencyLimitError:
+        logger.warning("Session concurrency limit exceeded on %s %s", request.method, request.path)
+        return _json_error(429, "concurrency_limit", "Maximum concurrent active sessions reached for this user.")
     except SessionCorruptError:
         return _json_error(500, "session_corrupt", "Session data could not be loaded.")
     except ImageValidationError as exc:
         return _json_error(exc.status, "invalid_image", exc.message)
-    except GptLiveProtocolError as exc:
-        return _json_error(502, "gpt_live_error", str(exc))
+    except GptLiveProtocolError:
+        logger.warning("Upstream GPT-Live protocol error on %s %s", request.method, request.path, exc_info=True)
+        return _json_error(502, "gpt_live_error", "Upstream live voice service returned an error.")
     except ProposalNotFoundError:
         return _json_error(404, "not_found", "Action proposal not found.")
-    except ProposalStateError as exc:
-        return _json_error(409, "proposal_conflict", str(exc))
-    except MutationExecutionError as exc:
-        return _json_error(500, "mutation_failed", str(exc))
+    except ProposalStateError:
+        logger.info("Proposal state conflict on %s %s", request.method, request.path, exc_info=True)
+        return _json_error(
+            409,
+            "proposal_conflict",
+            "Action proposal is expired, superseded, or already processed.",
+        )
+    except MutationExecutionError:
+        logger.error("Booking mutation execution failed on %s %s", request.method, request.path, exc_info=True)
+        return _json_error(
+            500,
+            "mutation_failed",
+            "Unable to complete the requested booking change right now. Your existing booking was not modified.",
+        )
     except KeyError:
         return _json_error(404, "not_found", "Requested resource was not found.")
     except web.HTTPException:
@@ -169,6 +181,9 @@ def create_app(
         if cfg.auth_mode == "dev_local":
             await seed_demo_data(db_mgr)
             logger.info("Local dev mode active: seeded isolated demo personas (alice, bob).")
+        if cfg.bootstrap_entitlements_json:
+            count = await apply_bootstrap_entitlements(db_mgr, cfg.bootstrap_entitlements_json)
+            logger.info("Applied %d configured principal entitlement(s).", count)
         if start_reconciler:
             reconciler.start()
 
@@ -263,9 +278,11 @@ def create_app(
     async def create_live_webrtc_session(request: web.Request) -> web.Response:
         auth_ctx = await auth.authenticate_request(request)
         body = await _read_json_body(request, cfg.max_json_body_bytes)
-        sdp_offer = str(body.get("sdp") or "").strip()
-        if not sdp_offer:
+        raw_sdp = str(body.get("sdp") or "")
+        if not raw_sdp.strip():
             return _json_error(400, "missing_sdp", "WebRTC SDP offer is required.")
+        # RFC 4566 SDP requires trailing CRLF; preserve line endings cleanly
+        sdp_offer = raw_sdp if raw_sdp.endswith("\r\n") else raw_sdp.rstrip("\r\n") + "\r\n"
         voice = body.get("voice")
         result = await orchestrator.create_webrtc_session(
             auth_ctx,

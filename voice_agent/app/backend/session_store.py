@@ -3,19 +3,55 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import json
 import logging
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field, ValidationError
 import redis.asyncio as aioredis
+from redis.credentials import CredentialProvider
 
 from config import Settings, build_async_azure_credential
 
 logger = logging.getLogger(__name__)
+
+REDIS_ENTRA_SCOPE = "https://redis.azure.com/.default"
+
+
+def _extract_oid_from_jwt(token: str) -> str:
+    """Decode JWT payload segment (without verifying) solely to read the caller's own oid claim for Redis ACL username."""
+    parts = token.split(".")
+    if len(parts) < 2:
+        return ""
+    payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+        return str(claims.get("oid") or claims.get("sub") or "").strip()
+    except Exception:
+        return ""
+
+
+class EntraRedisCredentialProvider(CredentialProvider):
+    """Async redis-py CredentialProvider acquiring fresh Entra ID tokens for Azure Managed Redis."""
+
+    def __init__(self, credential: Any, username_override: str = "") -> None:
+        self._credential = credential
+        self._username_override = username_override.strip()
+
+    def get_credentials(self) -> Tuple[str, str]:
+        raise RuntimeError("Use async Redis client with EntraRedisCredentialProvider.")
+
+    async def get_credentials_async(self) -> Tuple[str, str]:
+        access_token = await self._credential.get_token(REDIS_ENTRA_SCOPE)
+        username = self._username_override or _extract_oid_from_jwt(access_token.token)
+        if not username:
+            raise RuntimeError("Unable to determine Entra principal object ID for Redis authentication.")
+        return (username, access_token.token)
 
 LifecycleState = Literal["CREATING", "ATTACHING", "READY", "CLOSING", "CLOSED"]
 
@@ -133,16 +169,27 @@ class SessionStore:
             "port": settings.redis_port,
             "ssl": settings.redis_ssl,
             "decode_responses": False,
+            "socket_connect_timeout": 5,
+            "socket_timeout": 5,
+            "health_check_interval": 30,
         }
         if settings.redis_use_entra:
             self._credential = build_async_azure_credential(settings)
-            if settings.redis_username:
-                kwargs["username"] = settings.redis_username
-            if settings.redis_password:
-                kwargs["password"] = settings.redis_password
+            kwargs["credential_provider"] = EntraRedisCredentialProvider(
+                self._credential,
+                username_override=settings.redis_username,
+            )
         elif settings.redis_password:
             kwargs["password"] = settings.redis_password
-        logger.info("Configured Redis session store at %s:%s (ssl=%s)", settings.redis_host, settings.redis_port, settings.redis_ssl)
+            if settings.redis_username:
+                kwargs["username"] = settings.redis_username
+        logger.info(
+            "Configured Redis session store at %s:%s (ssl=%s, entra=%s)",
+            settings.redis_host,
+            settings.redis_port,
+            settings.redis_ssl,
+            settings.redis_use_entra,
+        )
         return aioredis.Redis(**kwargs)
 
     @property

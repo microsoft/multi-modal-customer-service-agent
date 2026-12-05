@@ -7,10 +7,36 @@ import re
 from typing import Any, Optional
 
 from opentelemetry import metrics, trace
-from opentelemetry._logs import set_logger_provider
 from opentelemetry.attributes import BoundedAttributes
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, ConsoleLogExporter
+
+try:
+    from opentelemetry.logs import set_logger_provider
+except ImportError:  # pragma: no cover
+    from opentelemetry._logs import set_logger_provider  # type: ignore[no-redef]
+
+try:
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+except ImportError:  # pragma: no cover
+    from opentelemetry.sdk._logs import LoggerProvider  # type: ignore[no-redef]
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor  # type: ignore[no-redef]
+
+try:
+    from opentelemetry.sdk.logs import LoggingHandler
+except ImportError:  # pragma: no cover
+    try:
+        from opentelemetry.sdk._logs import LoggingHandler  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover
+        LoggingHandler = None
+
+try:
+    from opentelemetry.sdk.logs.export import ConsoleLogRecordExporter as ConsoleLogExporter
+except ImportError:  # pragma: no cover
+    try:
+        from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter as ConsoleLogExporter  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover
+        from opentelemetry.sdk._logs.export import ConsoleLogExporter  # type: ignore[no-redef]
+
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import ConsoleMetricExporter, PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -185,9 +211,10 @@ def configure_telemetry(settings: Settings) -> None:
     for exporter in log_exporters:
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
     set_logger_provider(logger_provider)
-    otel_handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider)
-    otel_handler.addFilter(SecretRedactingFilter())
-    root_logger.addHandler(otel_handler)
+    if LoggingHandler is not None:
+        otel_handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider)
+        otel_handler.addFilter(SecretRedactingFilter())
+        root_logger.addHandler(otel_handler)
 
     if metric_readers:
         meter_provider = MeterProvider(resource=resource, metric_readers=metric_readers)

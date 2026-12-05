@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import json
 import logging
 import socket
@@ -324,24 +325,42 @@ class LiveSessionOrchestrator:
             return
 
         if event_type == "session.input_transcript.delta":
-            delta = str(event.get("delta") or event.get("text") or "").strip()
-            if not delta:
+            raw_delta = str(event.get("delta") or event.get("text") or "")
+            if not raw_delta.strip():
                 return
-            # Strictly append to user_timeline ONLY; increment snapshot_rev & invalidate stale PROPOSED actions
+            # Strictly append to user_timeline ONLY, coalescing word-level deltas into utterances
             record.snapshot_rev += 1
-            entry = TranscriptEntry(
-                role="user",
-                text=delta,
-                start_ms=event.get("start_ms"),
-                end_ms=event.get("end_ms"),
-                item_id=event.get("item_id"),
-            )
-            record.user_timeline.append(entry)
-            await self.db.invalidate_unapproved_proposals(
-                principal_id=handle.auth_ctx.principal_id,
-                session_id=record.session_id,
-                current_snapshot_rev=record.snapshot_rev,
-            )
+            now_dt = datetime.now(timezone.utc)
+            item_id = event.get("item_id")
+            coalesced = False
+            if record.user_timeline:
+                prev = record.user_timeline[-1]
+                try:
+                    prev_dt = datetime.fromisoformat(prev.timestamp)
+                    within_window = (now_dt - prev_dt).total_seconds() <= 5.0
+                except Exception:
+                    within_window = False
+                same_item = bool(item_id and prev.item_id and item_id == prev.item_id)
+                if same_item or (within_window and len(prev.text) < 800):
+                    prev.text = f"{prev.text}{raw_delta}"
+                    prev.end_ms = event.get("end_ms") or prev.end_ms
+                    prev.timestamp = now_dt.isoformat()
+                    coalesced = True
+            if not coalesced:
+                entry = TranscriptEntry(
+                    role="user",
+                    text=raw_delta.strip(),
+                    start_ms=event.get("start_ms"),
+                    end_ms=event.get("end_ms"),
+                    item_id=item_id,
+                    timestamp=now_dt.isoformat(),
+                )
+                record.user_timeline.append(entry)
+                await self.db.invalidate_unapproved_proposals(
+                    principal_id=handle.auth_ctx.principal_id,
+                    session_id=record.session_id,
+                    current_snapshot_rev=record.snapshot_rev,
+                )
             await self.session_store.touch_session(
                 record,
                 owner_principal_id=handle.auth_ctx.principal_id,
@@ -350,27 +369,46 @@ class LiveSessionOrchestrator:
                 record.session_id,
                 {
                     "type": "transcript.user",
-                    "text": delta,
-                    "start_ms": entry.start_ms,
-                    "end_ms": entry.end_ms,
+                    "text": raw_delta,
+                    "is_delta": True,
+                    "start_ms": event.get("start_ms"),
+                    "end_ms": event.get("end_ms"),
                     "snapshot_rev": record.snapshot_rev,
                 },
             )
             return
 
         if event_type == "session.output_transcript.delta":
-            delta = str(event.get("delta") or event.get("text") or "").strip()
-            if not delta:
+            raw_delta = str(event.get("delta") or event.get("text") or "")
+            if not raw_delta.strip():
                 return
             # Strictly isolated assistant_timeline; NEVER enters user instruction state
-            entry = TranscriptEntry(
-                role="assistant",
-                text=delta,
-                start_ms=event.get("start_ms"),
-                end_ms=event.get("end_ms"),
-                item_id=event.get("item_id"),
-            )
-            record.assistant_timeline.append(entry)
+            now_dt = datetime.now(timezone.utc)
+            item_id = event.get("item_id")
+            coalesced = False
+            if record.assistant_timeline:
+                prev = record.assistant_timeline[-1]
+                try:
+                    prev_dt = datetime.fromisoformat(prev.timestamp)
+                    within_window = (now_dt - prev_dt).total_seconds() <= 5.0
+                except Exception:
+                    within_window = False
+                same_item = bool(item_id and prev.item_id and item_id == prev.item_id)
+                if same_item or (within_window and len(prev.text) < 1200):
+                    prev.text = f"{prev.text}{raw_delta}"
+                    prev.end_ms = event.get("end_ms") or prev.end_ms
+                    prev.timestamp = now_dt.isoformat()
+                    coalesced = True
+            if not coalesced:
+                entry = TranscriptEntry(
+                    role="assistant",
+                    text=raw_delta.strip(),
+                    start_ms=event.get("start_ms"),
+                    end_ms=event.get("end_ms"),
+                    item_id=item_id,
+                    timestamp=now_dt.isoformat(),
+                )
+                record.assistant_timeline.append(entry)
             await self.session_store.touch_session(
                 record,
                 owner_principal_id=handle.auth_ctx.principal_id,
@@ -379,9 +417,10 @@ class LiveSessionOrchestrator:
                 record.session_id,
                 {
                     "type": "transcript.assistant",
-                    "text": delta,
-                    "start_ms": entry.start_ms,
-                    "end_ms": entry.end_ms,
+                    "text": raw_delta,
+                    "is_delta": True,
+                    "start_ms": event.get("start_ms"),
+                    "end_ms": event.get("end_ms"),
                 },
             )
             return

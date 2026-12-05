@@ -116,7 +116,7 @@ if ($cogJson.properties.disableLocalAuth -ne $true) {
 
 # 5. Optional Redis non-JSON legacy key cleanup (inspects raw bytes without deserializing)
 if ($RedisHost) {
-    Write-Host "Scanning Redis '$RedisHost:$RedisPort' for legacy non-JSON session keys (without deserializing)..." -ForegroundColor Yellow
+    Write-Host "Scanning Redis '${RedisHost}:${RedisPort}' for legacy non-JSON session keys (without deserializing)..." -ForegroundColor Yellow
     if ($Apply) {
         Write-Host "Run via Python with Entra auth or redis-cli SCAN/DEL to purge keys not matching 'session:*' JSON format."
     } else {

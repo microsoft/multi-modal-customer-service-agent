@@ -157,7 +157,7 @@ resource app 'Microsoft.App/containerApps@2023-05-02-preview' = {
           image: !empty(imageName) ? imageName : 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
           name: containerName
           env: env
-          probes: !empty(probes) ? probes : null
+          probes: !empty(imageName) && !empty(probes) ? probes : null
           resources: {
             cpu: json(containerCpuCoreCount)
             memory: containerMemory

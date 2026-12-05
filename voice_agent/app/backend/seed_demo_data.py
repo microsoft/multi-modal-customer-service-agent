@@ -158,3 +158,103 @@ async def seed_demo_data(db: DatabaseManager) -> dict[str, Any]:
                 )
 
     return DEMO_PERSONAS
+
+
+async def apply_bootstrap_entitlements(db: DatabaseManager, raw_json: str) -> int:
+    """Idempotently register operator-configured (tenant_id, object_id) -> customer_id entitlements
+    and ensure each mapped customer has active demo flight & hotel bookings.
+    Accepts either a raw JSON array or a base64-encoded JSON array."""
+    import base64
+    import json
+
+    cleaned = raw_json.strip()
+    if not cleaned:
+        return 0
+    if not cleaned.startswith("["):
+        cleaned = base64.b64decode(cleaned.encode("ascii")).decode("utf-8").strip()
+    entries = json.loads(cleaned)
+    if not isinstance(entries, list):
+        raise ValueError("BOOTSTRAP_ENTITLEMENTS must be a JSON array of entitlement objects.")
+
+    await db.init_models()
+    applied = 0
+    for item in entries:
+        tid = str(item.get("tenant_id") or "").strip()
+        oid = str(item.get("object_id") or "").strip()
+        cid = str(item.get("customer_id") or "").strip()
+        display_name = str(item.get("display_name") or "Authorized Customer").strip()
+        role = str(item.get("role") or "customer").strip()
+        if not tid or not oid or not cid:
+            continue
+
+        async with db.entitlements_session_factory() as session:
+            async with session.begin():
+                existing = (
+                    await session.execute(
+                        select(PrincipalEntitlement).where(
+                            PrincipalEntitlement.tenant_id == tid,
+                            PrincipalEntitlement.object_id == oid,
+                            PrincipalEntitlement.customer_id == cid,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing is None:
+                    session.add(
+                        PrincipalEntitlement(
+                            tenant_id=tid,
+                            object_id=oid,
+                            customer_id=cid,
+                            display_name=display_name,
+                            role=role,
+                        )
+                    )
+
+        async with db.flight_session_factory() as session:
+            async with session.begin():
+                if await session.get(Customer, cid) is None:
+                    session.add(Customer(id=cid, name=display_name))
+                existing_flight = (
+                    await session.execute(
+                        select(Flight).where(Flight.customer_id == cid, Flight.status == "open")
+                    )
+                ).scalars().first()
+                if existing_flight is None:
+                    session.add(
+                        Flight(
+                            customer_id=cid,
+                            ticket_num=f"TKT-{cid}-1001",
+                            flight_num="AA123",
+                            airline="Contoso Air",
+                            seat_num="12A",
+                            departure_airport="SEA",
+                            arrival_airport="SFO",
+                            departure_time=datetime(2027, 3, 15, 10, 30),
+                            arrival_time=datetime(2027, 3, 15, 12, 45),
+                            ticket_class="Economy",
+                            gate="B14",
+                            status="open",
+                        )
+                    )
+
+        async with db.hotel_session_factory() as session:
+            async with session.begin():
+                if await session.get(Customer, cid) is None:
+                    session.add(Customer(id=cid, name=display_name))
+                existing_res = (
+                    await session.execute(
+                        select(Reservation).where(Reservation.customer_id == cid, Reservation.status == "booked")
+                    )
+                ).scalars().first()
+                if existing_res is None:
+                    session.add(
+                        Reservation(
+                            customer_id=cid,
+                            hotel_id="H100",
+                            room_type="Deluxe",
+                            check_in_date=datetime(2027, 3, 15, 0, 0),
+                            check_out_date=datetime(2027, 3, 18, 0, 0),
+                            status="booked",
+                        )
+                    )
+        applied += 1
+    return applied

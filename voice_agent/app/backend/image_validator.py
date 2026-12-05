@@ -14,6 +14,7 @@ MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024  # 4 MB
 MAX_BASE64_IMAGE_CHARS = ((MAX_RAW_IMAGE_BYTES + 2) // 3) * 4 + 64
 MAX_IMAGE_PIXELS = 16_000_000
 MAX_IMAGE_DIMENSION = 1536
+MIN_IMAGE_DIMENSION = 280  # Required minimum per side by Microsoft-Decision-1.1 vision encoder
 
 ALLOWED_FORMATS = {
     "PNG": ("png", "image/png"),
@@ -120,12 +121,18 @@ def validate_and_sanitize_image(
                     transposed.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
                 # Strip EXIF/text metadata completely by copying raw pixel data into a clean image
+                # and pad small crops to >= 280px per side for Microsoft-Decision-1.1 compatibility.
                 target_mode = "RGB" if expected_format == "JPEG" else (
                     "RGBA" if transposed.mode in {"RGBA", "LA", "P"} else "RGB"
                 )
                 converted = transposed.convert(target_mode)
-                clean_img = Image.new(converted.mode, converted.size)
-                clean_img.paste(converted)
+                out_w = max(converted.width, MIN_IMAGE_DIMENSION)
+                out_h = max(converted.height, MIN_IMAGE_DIMENSION)
+                bg = (255, 255, 255, 255) if target_mode == "RGBA" else (255, 255, 255)
+                clean_img = Image.new(target_mode, (out_w, out_h), color=bg)
+                offset_x = (out_w - converted.width) // 2
+                offset_y = (out_h - converted.height) // 2
+                clean_img.paste(converted, (offset_x, offset_y))
 
                 out_buf = io.BytesIO()
                 if expected_format == "JPEG":
