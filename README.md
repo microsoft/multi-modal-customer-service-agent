@@ -19,7 +19,7 @@ The solution centers on a travel customer service assistant (flights and hotels)
 
 Watch this multi-voice AI walkthrough demonstrating two-way full-duplex `gpt-live-1` voice with mid-sentence barge-in, single-pass `Microsoft-Decision-1.1` routing & boarding-pass vision triage, `gpt-6.2-sol` Responses API domain workers, grounded policy citations, and out-of-band atomic booking confirmation:
 
-DEMO_VIDEO_URL_PLACEHOLDER
+https://github.com/user-attachments/assets/4f6d67bb-220d-4693-9916-fcdc9fdc9e59
 
 ### Highlights from the Session
 
